@@ -334,8 +334,11 @@ maintenance, its health — fails saying which.
    `c200` / `mtl` / `five` draws from `^ocp-c200-mtl-five-`. Its name cannot
    say it: the zone in it is in no server's name, and the site is in no
    InfraEnv's. The zone label is not filtered on yet. The trailing `-` ends the
-   site, so `five` never draws `five2-…`; `max_health: HEALTHY`,
-   `min_nic_macs: 2`. A limb older than the labels, and a run started before
+   site, so `five` never draws `five2-…`; `max_health` the request's
+   (`HEALTHY` unless sent — server-scan tries the best tier first, so at `MAJOR`
+   a HEALTHY server, else a WARNING one, else a MAJOR one, and requires the
+   network HEALTHY at every tier; a server below HEALTHY is named in
+   `allowed_unhealthy`), `min_nic_macs: 2`. A limb older than the labels, and a run started before
    them, draw from the InfraEnv name's first three words instead
    (`c200-mtl-haifa-az1` → `^ocp-c200-mtl-haifa-`). Nothing reservable is server-scan's 503
    `NO_AVAILABLE_SERVER` with its reasons → `ServerNotAvailableError`, the run
@@ -358,7 +361,8 @@ maintenance, its health — fails saying which.
    skipped it for its next candidate).
 
    **reserving-server** — only for a NAMED server the allocation refused that
-   the run takes anyway: its own leftover lock (a re-run), or `allow_unhealthy`.
+   the run takes anyway: its own leftover lock (a re-run) with its health within
+   `max_health`, or, for a run recorded before 2026-11-26, the retired `allow_unhealthy`.
    The lock is then taken here (`POST /servers/{id}/reservation`, server-scan's
    ADR-0035) before anything is written.
 4. **creating-secret / -baremetalhost / -nmstateconfig** — all idempotent; an
@@ -511,6 +515,7 @@ error type of that one reason.
 | `namespace` | str | non-empty | Where the three resources go. **Must be the InfraEnv's own namespace** — BMAC looks for the InfraEnv beside the BareMetalHost. |
 | `server_names` | str \| list \| null | default `null`; a list is 1–20 names, each once | Install these machines instead of letting the pool pick (see above): one name, or a list — one run per name. |
 | `count` | int \| null | 1–20, default `null` (the pool picks one) | Let the pool pick this many and install them in parallel, one run each, each allocated its own server (see below). Sending it asks for the per-run report. Not with `server_names`. |
+| `max_health` | enum | `HEALTHY` (default), `WARNING`, `MAJOR`, `CRITICAL`; any case (`major` is `MAJOR`) | The worst server-scan health tier a server may have; every better one is accepted too, the best first (at `MAJOR`: HEALTHY, else WARNING, else MAJOR). For a pool draw and `server_names` alike. The network must be HEALTHY at every tier. A server installed below HEALTHY is named in the run's `allowed_unhealthy`. |
 | `labels` | map | default `{}` | Extra labels for the BareMetalHost. Cannot override the InfraEnv label — that would split the host from its NMStateConfig. |
 
 `namespace` and `labels` are **not shown in Swagger** (the operator,
@@ -522,7 +527,8 @@ one server: sent, it is a 422 saying so.
 There is deliberately **no `vlan_id`**: it belongs to the MCE's segment, and a
 supplied one could contradict it. The request body forbids unknown fields, so
 sending `vlan_id` is a 422 rather than a silently ignored value. So is the old
-`server_name` field, with a message pointing at `server_names`.
+`server_name` field, with a message pointing at `server_names`, and
+`allow_unhealthy`, which `max_health` replaced on 2026-11-26, pointing at it.
 
 The request is not what a run is started with: each run gets an
 `AddServerToMceInput` for ONE server — `server_name` set from a name, or null
@@ -709,6 +715,9 @@ cluster at a time (`update-nodepool-<cluster>`, 409), and none while an
 day1 file. A name the cluster does not have is `NodePoolNotFoundError`.
 `infra_env_kind` (a total spread over one InfraEnv kind's NodePools) was
 removed on 2026-11-18 — a 422 now; runs recorded with it finish as they began.
+Swagger's Example Value is placeholders (`"string"`, `"integer"` for
+`replicas`, so it is a 422 sent unedited) with `scale_down_policy` and
+`server_names` empty; `""` in either is read as not sent.
 
 **The day1 file owns replicas** (the operator, 2026-11-03), and this is the one
 place that changes them:
@@ -1072,8 +1081,8 @@ result.
 | `POST /workflows/segment-lifecycle/initialize-segment/bulk` | one workflow PER segment |
 | `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
 | `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
-| `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names` |
-| `POST /workflows/server-lifecycle/remove-server-from-mce` | one server out of an MCE's inventory |
+| `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
+| `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory |
 | `POST /workflows/server-lifecycle/uninstall-server-from-hc` | one workflow PER server in `server_names`: out of its hosted cluster (if a node), ending once its Agent is free — it stays in the MCE (remove-server-from-mce takes it out) |
 | `POST /workflows/server-lifecycle/publish-infraenv-to-pxe-server` | an InfraEnv's current iPXE script onto its site's PXE VM |
 | `POST /workflows/server-lifecycle/update-nodepool` | one NodePool's replicas, by name (a scale-up or scale-down child); a scale-down may name its `server_names` or a `scale_down_policy` (OpenShift 4.19 and later only) |

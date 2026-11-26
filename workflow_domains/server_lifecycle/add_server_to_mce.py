@@ -190,13 +190,20 @@ failure meets its own lock: server-scan hides a locked machine from
 goes on when that lock — its own workflow id's — is the only reason
 (_named_server_refused); re-taking it is an extension.
 
-A NAMED SERVER MAY BE INSTALLED UNHEALTHY, ON REQUEST — the hidden
-`allow_unhealthy` (CLAUDE.md §4). `/servers/available` is still asked first;
-a named machine it refuses is read once more from server-scan's stored record
-(`lookup_install_candidate`) and health_waiver.py splits the reasons: the
-server's own health is waived and recorded (`allowed_unhealthy` on the progress,
-the result and every create), a safety reason fails the run as before. The bond
-then accepts a member whose link is not UP — never one port alone.
+A SERVER WORSE THAN HEALTHY IS TAKEN ONLY ON REQUEST — `max_health` (CLAUDE.md
+§4; the operator, 2026-11-26): the worst server-scan tier the run accepts,
+HEALTHY unless asked. It goes to server-scan's allocation as is, which hands out
+the best tier it has first — for MAJOR a HEALTHY server, else a WARNING one,
+else a MAJOR one — and never one whose network is not HEALTHY, at any tier. A
+server installed below HEALTHY is recorded (`allowed_unhealthy` on the
+progress, the result and every create). It replaced the hidden
+`allow_unhealthy`, which waived a NAMED server's network, BMC reachability and
+bond links too; the API refuses it, and a run recorded with it still waives as
+it did: a named machine `/servers/available` refuses is read once more from
+server-scan's stored record (`lookup_install_candidate`), health_waiver.py
+splits the reasons, its health is waived and recorded, a safety reason fails
+the run, and the bond accepts a member whose link is not UP — never one port
+alone.
 
 A ROLLBACK NEVER FORCES metal3 (the operator, 2026-11-24, after 2026-11-23): the
 NMStateConfig and the BareMetalHost are deleted with no `detached` annotation
@@ -372,6 +379,7 @@ with workflow.unsafe.imports_passed_through():
         select_bond_members,
     )
     from workflow_domains.server_lifecycle.health_waiver import (
+        accepted_below_healthy,
         bond_link_waiver,
         health_findings,
         holds_own_lock,
@@ -604,8 +612,9 @@ _CANCEL_SETTLE = _ACTIVITY_TIMEOUT + timedelta(seconds=30)
 _INFRAENV_IMAGE_DEADLINE = timedelta(minutes=10)
 _INFRAENV_IMAGE_POLL_INTERVAL = timedelta(seconds=10)
 
-# The server-scan health verdict this workflow accepts. Deliberately only the
-# top tier: the endpoint would otherwise fill HEALTHY, then WARNING, then MAJOR.
+# The server-scan health verdict a run recorded before the allocation asks
+# GET /servers/available for: only the top tier. A run since asks for its
+# input's `max_health`, HEALTHY unless the request said otherwise.
 _REQUIRED_HEALTH = "HEALTHY"
 
 # One idempotent create, as the workflow addresses it: every one of the three
@@ -695,7 +704,8 @@ def _allocation_request(
         # 2026-11-19): the prefix must END where the server name's next word
         # begins, or site `five` would also draw servers of `five2` / `fivex`.
         pattern=None if server_name else f"^ocp-{re.escape(pool_prefix)}-",
-        max_health=_REQUIRED_HEALTH,
+        # The worst tier the request accepts; server-scan tries the best first.
+        max_health=install_input.max_health,
         min_nic_macs=_BOND_NIC_MACS,
         holder=_reservation_holder(),
         workflow_id=workflow.info().workflow_id,
@@ -1064,10 +1074,10 @@ class AddServerToMceWorkflow:
             infra_env,
             install_input.mce_cluster,
         )
-        # allow_unhealthy is a person's decision about ONE named machine. The
-        # API refuses it on a pool draw; so does the run, for one started some
-        # other way — before anything is read or written. (No patch gate: no
-        # recorded run carries the field, so none can take this branch.)
+        # allow_unhealthy was a person's decision about ONE named machine. The
+        # API refuses it since max_health replaced it (2026-11-26), and refused
+        # it on a pool draw before; so does the run, for one started some other
+        # way — before anything is read or written.
         if install_input.allow_unhealthy and not install_input.server_name:
             raise ApplicationError(
                 "allow_unhealthy waives health refusals only for a server named in "
@@ -1191,11 +1201,12 @@ class AddServerToMceWorkflow:
                     await self._release(candidate, activity_queue)
                     self._held = None
                 continue
-            # Only ever non-empty for a named install that asked for it: the
-            # record's waivers come from the one machine named, and a bond
-            # member is down by request only when the link-up rule was waived.
-            # (An allocated server's members are taken as server-scan vouched
-            # for them — two link-up ports — and are not judged again.)
+            # Only ever non-empty when the request asked for it: a tier worse
+            # than HEALTHY within its max_health, or what a run recorded with
+            # allow_unhealthy waived for the one machine named — its bond
+            # member down only when the link-up rule was waived. (An allocated
+            # server's members are taken as server-scan vouched for them — two
+            # link-up ports — and are not judged again.)
             bond_waiver = (
                 bond_link_waiver(candidate, bond_members)
                 if install_input.allow_unhealthy
@@ -1204,7 +1215,7 @@ class AddServerToMceWorkflow:
             self._allowed_unhealthy = [*record_waivers, *([bond_waiver] if bond_waiver else [])]
             if self._allowed_unhealthy:
                 workflow.logger.warning(
-                    "allow_unhealthy: installing %s with health checks waived: %s",
+                    "Installing %s with health checks waived on request: %s",
                     candidate.name,
                     "; ".join(f"{w.check}: {w.observed}" for w in self._allowed_unhealthy),
                 )
@@ -1509,9 +1520,9 @@ class AddServerToMceWorkflow:
     ) -> list[BondMember] | None:
         """One candidate's bond members, or None with a reason recorded.
 
-        `allow_link_down` (a named install's `allow_unhealthy`) relaxes the
-        bond's link-up rule and nothing else: every other reason below is still
-        a refusal.
+        `allow_link_down` (the `allow_unhealthy` a run recorded with it asked
+        for) relaxes the bond's link-up rule and nothing else: every other
+        reason below is still a refusal.
 
         `vouched`: server-scan ALLOCATED the server, live-checked while locked —
         network health HEALTHY, i.e. two link-up ports actually read, and its
@@ -1589,15 +1600,16 @@ class AddServerToMceWorkflow:
 
         Since the allocation, ONE server: `POST /servers/available` draws it,
         locks it for this run and live-checks it while locked (server-scan
-        ADR-0063), so it comes back held — `True`. A run recorded before asks
-        `GET /servers/available` for a list of candidates and locks the one it
-        chooses itself.
+        ADR-0063), so it comes back held — `True` — at the best tier it has
+        within `max_health`; a tier worse than HEALTHY is recorded. A run
+        recorded before asks `GET /servers/available` for a list of candidates
+        and locks the one it chooses itself.
 
         Either way, a NAMED machine refused is looked up once more
         (_named_server_refused) — to recover this workflow id's own leftover
-        lock, which server-scan refuses even to its holder, and, when the
-        request asked for `allow_unhealthy`, to waive its health. That machine
-        is not locked yet (`False`): the loop takes the lock, as before. A pool
+        lock, which server-scan refuses even to its holder, and, for a run
+        recorded with `allow_unhealthy`, to waive its health. That machine is
+        not locked yet (`False`): the loop takes the lock, as before. A pool
         draw's refusal fails the run.
         """
         try:
@@ -1615,7 +1627,10 @@ class AddServerToMceWorkflow:
                     retry_policy=_RETRY_POLICY,
                     cancellation_type=_ON_CANCEL,
                 )
-                return [server], [], True
+                tier = accepted_below_healthy(
+                    {"overall": server.health_overall}, install_input.max_health
+                )
+                return [server], [tier] if tier else [], True
             candidates = await workflow.execute_activity(
                 acquire_servers,
                 _acquire_request(
@@ -1643,6 +1658,7 @@ class AddServerToMceWorkflow:
                 cause,
                 task_queue,
                 waive_health=install_input.allow_unhealthy,
+                max_health=install_input.max_health,
             )
             if found is None:
                 raise
@@ -1657,6 +1673,7 @@ class AddServerToMceWorkflow:
         task_queue: str,
         *,
         waive_health: bool,
+        max_health: str,
     ) -> tuple[list[AcquiredServer], list[WaivedHealthCheck]] | None:
         """A named machine `/servers/available` refused: why, and whether the run may go on.
 
@@ -1666,9 +1683,11 @@ class AddServerToMceWorkflow:
 
           * a SAFETY reason (unknown, claimed, contested, maintenance, ANOTHER
             run's lock) fails the run, whatever was asked, saying which;
-          * the server's own HEALTH fails it too, saying which — unless the
-            request asked for `allow_unhealthy`: then it is waived and recorded,
-            as is a record showing nothing wrong (the live recheck refused it);
+          * the server's own HEALTH fails it too, saying which: a tier
+            `max_health` does not allow, a network not HEALTHY, a BMC
+            server-scan cannot reach — unless the run was recorded with
+            `allow_unhealthy`: then it is waived and recorded, as is a record
+            showing nothing wrong (the live recheck refused it);
           * THIS workflow id's own live lock is no reason at all. A run that
             failed after its lock — mid-create — leaves it to its TTL, on
             purpose (CLAUDE.md §4), and server-scan hides a locked machine from
@@ -1708,7 +1727,7 @@ class AddServerToMceWorkflow:
                 raise ApplicationError(message, type=ServerReservedError.__name__)
             raise ApplicationError(message, type=ServerNotAvailableError.__name__)
 
-        findings = health_findings(record)
+        findings = health_findings(record, max_health)
         own_lock = holds_own_lock(record, workflow_id)
         # Never None past safety_refusal, which refuses a record with no server.
         server = cast(AcquiredServer, record.server)
@@ -1726,7 +1745,11 @@ class AddServerToMceWorkflow:
         if findings:
             raise ApplicationError(
                 f"server-scan will not hand out {server_name} ({refused.message}): it is "
-                "not healthy — "
+                + (
+                    "not healthy — "
+                    if max_health == _REQUIRED_HEALTH
+                    else f"not healthy enough for max_health {max_health} — "
+                )
                 + "; ".join(f"{f.check}: {f.observed}" for f in findings),
                 type=ServerNotAvailableError.__name__,
             )
@@ -1739,7 +1762,8 @@ class AddServerToMceWorkflow:
                 record.lock.holder,
                 record.lock.expires_at,
             )
-            return [server], []
+            tier = accepted_below_healthy(record.health, max_health)
+            return [server], [tier] if tier else []
         return None
 
     async def _reserve(

@@ -96,11 +96,11 @@
     <div class="grid-2" style="margin-top:24px">
       <div class="panel">
         <h3>Naming a server narrows the pool — it does not lower the bar</h3>
-        <p>Every other rule applies identically in both modes: server-scan allocates only a
-        <code>HEALTHY</code> server with at least two NIC MACs and a healthy network (two <b>link-up</b>
-        ports actually read), and the run still needs a <code>bmc_vendor</code> this orchestrator has an
-        Ironic driver for. So a named server that cannot carry a bond is refused exactly as it would have
-        been inside a pool draw.</p>
+        <p>Every other rule applies identically in both modes: server-scan allocates only a server
+        within <code>max_health</code> (<code>HEALTHY</code> unless the request says otherwise) with at
+        least two NIC MACs and a healthy network (two <b>link-up</b> ports actually read), and the run
+        still needs a <code>bmc_vendor</code> this orchestrator has an Ironic driver for. So a named server
+        that cannot carry a bond is refused exactly as it would have been inside a pool draw.</p>
         <p class="note">The only behaviour a name changes is the already-installed refusal. Naming a
         machine is a request to converge <em>that</em> machine, so an existing BareMetalHost is the
         expected state rather than a reason to give the server back.</p>
@@ -204,7 +204,7 @@ spec:
           <table>
             <thead><tr><th>Check</th><th>Done by</th></tr></thead>
             <tbody>
-              <tr><td>Unclaimed by a cluster, not in maintenance, BMC reachable, health tier &mdash; live, against the vendor manager, while locked</td><td class="muted">server-scan (the allocation)</td></tr>
+              <tr><td>Unclaimed by a cluster, not in maintenance, BMC reachable, health tier within <code>max_health</code> (best tier first) &mdash; live, against the vendor manager, while locked</td><td class="muted">server-scan (the allocation)</td></tr>
               <tr><td>Network category HEALTHY &mdash; at least two links observed UP (Dell NPAR already counted per physical port); at least two NIC MACs read</td><td class="muted">server-scan (since 2026-09-26; the MACs since the allocation)</td></tr>
               <tr><td>Not locked by another install &mdash; and locked for this run</td><td class="muted">server-scan (the allocation, one compare-and-set)</td></tr>
               <tr><td>Which two NICs form the bond: one per physical port, link-UP first, in server-scan&rsquo;s order &mdash; a pick, not a check</td><td class="muted">workflow</td></tr>
@@ -328,9 +328,14 @@ spec:
           five. So the server that comes back is already the run&rsquo;s, and freshness is server-scan&rsquo;s
           problem rather than ours.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">POST</span><span class="path">/servers/available {pattern | name, max_health: HEALTHY, min_nic_macs: 2, holder, workflow_id, mce_cluster, infra_env, namespace, ttl_seconds: 7200}</span></div>
+            <div class="call sm"><span class="verb">POST</span><span class="path">/servers/available {pattern | name, max_health, min_nic_macs: 2, holder, workflow_id, mce_cluster, infra_env, namespace, ttl_seconds: 7200}</span></div>
           </div>
-          <p class="note"><code>max_health: HEALTHY</code> &mdash; that tier only; server-scan also requires
+          <p class="note"><code>max_health</code> is the request&rsquo;s, <code>HEALTHY</code> unless it said
+          otherwise (the operator, 2026-11-26): the worst tier accepted, every better one with it, and
+          server-scan tries the <b>best tier first</b> &mdash; at <code>MAJOR</code> a HEALTHY server, else a
+          WARNING one, else a MAJOR one. A server installed below HEALTHY is named in
+          <code>allowed_unhealthy</code> on the progress, the result and each create (<code>overall WARNING,
+          accepted by max_health MAJOR</code>). server-scan also requires
           its network category healthy at every setting, and <code>min_nic_macs: 2</code> skips a machine
           that could not carry a bond. Every &ldquo;nothing could be reserved&rdquo; is server-scan&rsquo;s
           <b>503 <code>NO_AVAILABLE_SERVER</code></b>, its reasons named (<code>INSTALLED</code>,
@@ -389,8 +394,10 @@ spec:
           shows the server installed (<b>awaiting-server-scan</b>, <b>releasing-lock</b>), or after a
           rollback&rsquo;s teardown. A failure anywhere else leaves it to expire, because half-created
           resources may still name the machine. Phase <b>reserving-server</b> is left only for a NAMED
-          server the allocation refused that the run takes anyway: its own leftover lock (a re-run), or
-          <code>allow_unhealthy</code> &mdash; the lock is then taken here, before anything is written.</p>
+          server the allocation refused that the run takes anyway: its own leftover lock (a re-run), its
+          health within <code>max_health</code> &mdash; or, for a run recorded before 2026-11-26, the
+          retired <code>allow_unhealthy</code> &mdash; the lock is then taken here, before anything is
+          written.</p>
         </div>
       </div>
 
@@ -1027,8 +1034,9 @@ spec:
           is a 422 rather than a silently ignored value: the VLAN comes from the MCE&rsquo;s segment, and a
           caller who sends one expects it to be used. <code>count</code> next to <code>server_names</code>
           is a 422 too &mdash; it sizes a draw from the pool &mdash; and so are the old
-          <code>server_name</code> field, pointing at <code>server_names</code>, and the removed
-          <code>candidate_count</code>, saying why.</p>
+          <code>server_name</code> field, pointing at <code>server_names</code>, the removed
+          <code>candidate_count</code>, saying why, and the removed <code>allow_unhealthy</code>, pointing
+          at <code>max_health</code>.</p>
           <p class="note"><code>namespace</code> must be the <b>InfraEnv&rsquo;s own namespace</b>. BMAC
           looks for the InfraEnv beside the BareMetalHost, so a host created elsewhere is never given a
           discovery ISO.</p>
@@ -1062,7 +1070,7 @@ spec:
 
     </div>
 
-    <p class="note" style="margin-top:18px">No healthy server server-scan can allocate, a server the run
+    <p class="note" style="margin-top:18px">No server server-scan can allocate at <code>max_health</code>, a server the run
     cannot install (no BMC driver, a BareMetalHost already there), and a host that never registers an
     Agent are all <b>FAILED runs</b> on the status endpoint &mdash; not 4xx on the trigger. Everything the
     outcome depends on happens inside the run, as a retried activity. A failed run has given its server
@@ -1086,6 +1094,7 @@ spec:
           <tr><td class="k">namespace</td><td class="k">str</td><td class="muted">non-empty, default <code>inventory</code></td><td class="muted">Where the three resources go. Must be the InfraEnv&rsquo;s own namespace.</td></tr>
           <tr><td class="k">server_names</td><td class="k">str | list | null</td><td class="muted">default <code>null</code>; a list is 1&ndash;20 names, each once</td><td class="muted">Install these machines instead of letting the pool pick: one name, or a list &mdash; one run per name. Turns the already-installed refusal off; changes the workflow id.</td></tr>
           <tr><td class="k">count</td><td class="k">int | null</td><td class="muted">1&ndash;20, default <code>null</code> (the pool picks one)</td><td class="muted">Let the pool pick this many and install them in parallel, one run per slot, each allocated its own server. Sending it asks for the per-run report. Not with <code>server_names</code>.</td></tr>
+          <tr><td class="k">max_health</td><td class="k">enum</td><td class="muted"><code>HEALTHY</code> (default), <code>WARNING</code>, <code>MAJOR</code>, <code>CRITICAL</code>; any case (<code>major</code> is <code>MAJOR</code>)</td><td class="muted">The worst server-scan health tier a server may have; every better one is accepted too, the best first (at <code>MAJOR</code>: HEALTHY, else WARNING, else MAJOR). For a pool draw and <code>server_names</code> alike. The network must be HEALTHY at every tier. A server installed below HEALTHY is named in <code>allowed_unhealthy</code>. Replaced the hidden <code>allow_unhealthy</code> on 2026-11-26, now a 422.</td></tr>
           <tr><td class="k">labels</td><td class="k">map</td><td class="muted">default <code>{}</code></td><td class="muted">Extra labels for the BareMetalHost. Cannot override the InfraEnv label &mdash; that would split the host from its NMStateConfig.</td></tr>
         </tbody>
       </table>

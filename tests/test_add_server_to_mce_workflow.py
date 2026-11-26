@@ -83,10 +83,12 @@ from shared.models.server_lifecycle import (
     ServerMembership,
     ServerMembershipRequest,
     ServerReservation,
+    WaivedHealthCheck,
     mac_is_valid,
 )
 from workflow_domains.server_lifecycle import add_server_to_mce
 from workflow_domains.server_lifecycle.add_server_to_mce import AddServerToMceWorkflow, InstallServerWorkflow
+from workflow_domains.server_lifecycle.health_waiver import tiers_up_to
 
 INFRA_ENV = "cisco-m6-bat-yam-64c-512gb"
 MCE_CLUSTER = "ocp4-mce-bat-yam-01"
@@ -312,7 +314,8 @@ def make_mock_activities(
     cancelled, which then lands anyway (a cancel stops waiting for it, not it).
 
     `allocate_server` answers as server-scan's POST /servers/available does: the
-    first server of `candidates` (or the one named) not under a live lock —
+    first server of `candidates` (or the one named), best health tier first
+    within the request's `max_health`, not under a live lock —
     `reserved_elsewhere`, or one this mock already locked, the caller's own
     included — nor gone, nor shown installed by a membership read since, nor
     put in maintenance; it locks that one for the caller's workflow id. None:
@@ -404,8 +407,17 @@ def make_mock_activities(
         # own workflow id included — nor one gone from the inventory; the one
         # returned is locked for the caller, as reserve_server's lock.
         pool = [s for s in drawn if s.name == request.name] if request.name else drawn
+        # Its tiers, best first: HEALTHY before WARNING before MAJOR (ADR-0063).
+        tiers = tiers_up_to(request.max_health)
+        pool = sorted(
+            pool,
+            key=lambda s: tiers.index(s.health_overall) if s.health_overall in tiers else len(tiers),
+        )
         reasons = []
         for server in pool:
+            if server.health_overall not in tiers:
+                reasons.append(f"{server.name}: HEALTH")
+                continue
             if server.name in gone:
                 reasons.append(f"{server.name}: GONE_FROM_MANAGER")
                 continue
@@ -2178,7 +2190,7 @@ class TestAServerWithNoAgentGoesIntoMaintenance:
         assert len(calls["release_server"]) == 1
 
 
-# --- allow_unhealthy (hidden; CLAUDE.md §4) ------------------------------------
+# --- allow_unhealthy (replaced by max_health 2026-11-26; runs recorded with it) ---
 
 
 def one_nic_up_server(
@@ -2260,11 +2272,14 @@ async def _execute_as(client: Client, args: AddServerToMceRunArgs, workflow_id: 
 
 
 class TestAllowUnhealthy:
-    """The hidden option: a NAMED server installed although its own health fails.
+    """The retired hidden option: a NAMED server installed although its own health fails.
 
-    The incident it exists for: a server with one NIC up and no RAID had to be
+    The incident it existed for: a server with one NIC up and no RAID had to be
     installed. Without it the run refuses, as it should; with it, the health
     refusals are waived and RECORDED, and every safety refusal still stands.
+    The API refuses it since `max_health` replaced it (2026-11-26); a run
+    recorded with it still finishes this way, so it stays pinned until none
+    can remain.
     """
 
     async def test_a_one_nic_server_is_installed_with_every_waiver_recorded(self):
@@ -2763,6 +2778,151 @@ class TestARerunAfterAFailure:
             with pytest.raises(WorkflowFailureError):
                 await _execute(client, AddServerToMceRunArgs(input=INPUT))
         assert calls["lookup_install_candidate"] == []
+
+
+# --- max_health (the operator, 2026-11-26) ---------------------------------------
+
+
+def _at(tier: str, server_id: str, mac_prefix: str) -> AcquiredServer:
+    """A server of the pool at that server-scan health tier."""
+    return bondable_server(
+        server_id, name=f"ocp-c200-mtl-five-{tier.lower()}", mac_prefix=mac_prefix
+    ).model_copy(update={"health_overall": tier})
+
+
+_CREATES = ("create_bmc_secret", "create_baremetal_host", "create_nmstate_config")
+
+
+class TestMaxHealth:
+    """`max_health`: the worst server-scan tier a run accepts, HEALTHY unless asked.
+
+    It goes to server-scan's allocation as is — which tries the best tier first
+    and never hands out a server whose network is not HEALTHY — and a server
+    installed below HEALTHY is recorded, as the `allow_unhealthy` it replaced
+    recorded its waivers.
+    """
+
+    @pytest.mark.parametrize("tier", ["HEALTHY", "WARNING", "MAJOR", "CRITICAL"])
+    @pytest.mark.parametrize("named", [False, True], ids=["pool", "named"])
+    async def test_the_allocation_asks_for_the_runs_tier(self, tier, named):
+        calls, segment_acts, server_acts = make_mock_activities()
+        run = INPUT.model_copy(
+            update={"max_health": tier, "server_name": SERVER_NAME if named else None}
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            await _execute(client, AddServerToMceRunArgs(input=run))
+
+        [request] = calls["allocate_server"]
+        assert request.max_health == tier
+
+    async def test_a_server_below_healthy_is_installed_and_recorded_everywhere(self):
+        warning = _at("WARNING", "srv_w", "aa:bb:cc:dd:01")
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[_at("CRITICAL", "srv_c", "aa:bb:cc:dd:02"), warning]
+        )
+        run = INPUT.model_copy(update={"max_health": "MAJOR"})
+        async with _Harness(segment_acts, server_acts) as client:
+            handle = await client.start_workflow(
+                AddServerToMceWorkflow.run,
+                AddServerToMceRunArgs(input=run),
+                id=f"test-{uuid.uuid4()}",
+                task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
+            )
+            result = await asyncio.wait_for(handle.result(), timeout=60)
+            progress = await handle.query(AddServerToMceWorkflow.progress)
+
+        assert result.server_name == warning.name
+        recorded = [
+            WaivedHealthCheck(
+                check="server-scan-health", observed="overall WARNING, accepted by max_health MAJOR"
+            )
+        ]
+        assert result.allowed_unhealthy == recorded
+        # A failed run has no result, so the progress says it too.
+        assert progress.allowed_unhealthy == recorded
+        for kind in _CREATES:
+            assert calls[kind][0].allowed_unhealthy == recorded
+
+    async def test_a_healthy_server_records_nothing_whatever_the_tier(self):
+        calls, segment_acts, server_acts = make_mock_activities()
+        run = INPUT.model_copy(update={"max_health": "CRITICAL"})
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute(client, AddServerToMceRunArgs(input=run))
+
+        assert result.allowed_unhealthy == []
+        assert calls["create_baremetal_host"][0].allowed_unhealthy == []
+
+    async def test_by_default_a_pool_of_warning_servers_fails_the_run(self):
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[_at("WARNING", "srv_w", "aa:bb:cc:dd:01")]
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert "HEALTH" in str(error)
+        assert calls["create_bmc_secret"] == []
+
+    async def test_a_named_rerun_within_its_tier_goes_on_and_is_recorded(self):
+        # Its own leftover lock hides it from the allocation; the record shows
+        # a WARNING server, which the run's max_health allows.
+        record = scan_record(
+            bondable_server(),
+            health={"overall": "WARNING", "power": "WARNING", "network": "HEALTHY"},
+            lock=_OWN_LOCK,
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "WARNING"})
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        [waiver] = result.allowed_unhealthy
+        assert (waiver.check, waiver.observed) == (
+            "server-scan-health",
+            "overall WARNING (power=WARNING), accepted by max_health WARNING",
+        )
+        assert {c.workflow_id for c in calls["reserve_server"]} == {_RERUN_ID}
+
+    async def test_a_named_server_past_its_tier_fails_saying_so(self):
+        record = scan_record(
+            bondable_server(), health={"overall": "CRITICAL", "network": "HEALTHY"}, lock=_OWN_LOCK
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "MAJOR"})
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert (
+            "not healthy enough for max_health MAJOR — server-scan-health: overall CRITICAL"
+            in str(error)
+        )
+        assert calls["reserve_server"] == []
+
+    async def test_no_tier_waives_the_network(self):
+        record = scan_record(
+            bondable_server(), health={"overall": "HEALTHY", "network": "MAJOR"}, lock=_OWN_LOCK
+        )
+        calls, segment_acts, server_acts = make_mock_activities(
+            acquire_error=_refused(), record=record
+        )
+        run = _NAMED_RUN.model_copy(update={"max_health": "CRITICAL"})
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute_as(client, AddServerToMceRunArgs(input=run), _RERUN_ID)
+
+        error = _application_error(excinfo.value)
+        assert error.type == "ServerNotAvailableError"
+        assert "network-health: network MAJOR" in str(error)
+        assert calls["create_bmc_secret"] == []
 
 
 # --- after success: the lock held only until server-scan sees the server --------

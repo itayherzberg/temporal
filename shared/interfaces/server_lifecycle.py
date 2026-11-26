@@ -169,8 +169,9 @@ async def lookup_install_candidate(request: ServerMembershipRequest) -> InstallC
     time. found=False for a name server-scan does not know.
 
     Decides nothing: the workflow refuses on a claim, maintenance, a contest or
-    another run's lock, and waives the server's own health only when the request
-    asked (`allow_unhealthy`). Raises AmbiguousServerNameError (two documents
+    another run's lock, judges the server's tier against the run's `max_health`,
+    and waives the rest of its own health only for a run recorded with the
+    retired `allow_unhealthy`. Raises AmbiguousServerNameError (two documents
     carry the name) and ServerScanAuthError, both non-retryable; server-scan
     unreachable is transient ServerScanError.
     """

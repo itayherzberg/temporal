@@ -156,7 +156,8 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
         input=_named(SERVER_NAME),
         fails_with=ServerNotAvailableError.__name__,
     ),
-    # allow_unhealthy: /servers/available refuses the named one-NIC server,
+    # allow_unhealthy (replaced by max_health 2026-11-26; a run recorded with it
+    # still does this): /servers/available refuses the named one-NIC server,
     # its stored record is read, the health refusals waived.
     "allow-unhealthy-one-nic": lambda: Scenario(
         mocks={"acquire_error": _refused(), "record": scan_record(one_nic_up_server())},
@@ -260,6 +261,14 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
     "rollback-bmh-still-deleting": lambda: Scenario(
         mocks={"agent_never_for": {SERVER_NAME}, "bmh_stays_deleting": {SERVER_NAME}},
         fails_with=BmhDeletionTimeoutError.__name__,
+    ),
+    # Since 2026-11-26 `max_health` (which replaced allow_unhealthy) goes to the
+    # allocation: a WARNING server accepted at MAJOR, installed and recorded.
+    "max-health-warning-server": lambda: Scenario(
+        mocks={
+            "candidates": [bondable_server().model_copy(update={"health_overall": "WARNING"})]
+        },
+        input=INPUT.model_copy(update={"max_health": "MAJOR"}),
     ),
 }
 

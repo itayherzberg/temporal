@@ -14,11 +14,19 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 _MAC_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+
+# server-scan's health tiers, best first (its HealthSeverity; its ADR-0063).
+# add-server-to-mce's `max_health` names the worst tier a server may have and
+# allows every better one, and server-scan hands out the best tier it has
+# first. UNKNOWN is in no tier (server-scan's ADR-0027): a server never
+# evaluated is never handed out.
+MaxHealth = Literal["HEALTHY", "WARNING", "MAJOR", "CRITICAL"]
+HEALTH_TIERS: tuple[str, ...] = get_args(MaxHealth)
 
 
 def mac_is_valid(mac: str) -> bool:
@@ -34,12 +42,13 @@ def mac_is_valid(mac: str) -> bool:
 class _QuietDefaults(BaseModel):
     """Leaves the fields named in `_quiet_defaults` OUT of a payload while they hold their default.
 
-    For add-server-to-mce's hidden `allow_unhealthy` (CLAUDE.md §4): a field
-    serialized as `false` / `[]` into EVERY run's input, progress, result and
-    create would show the knob to anyone browsing a run in the Temporal UI, which
-    is exactly what hiding it from the OpenAPI schema is for. Absent on the wire
-    decodes back to the same default, so nothing reading a payload changes — and
-    a run that does not use it records byte-for-byte what it recorded before.
+    Made for add-server-to-mce's `allow_unhealthy`, hidden until `max_health`
+    replaced it (2026-11-26): a field serialized as `false` / `[]` into EVERY
+    run's input, progress, result and create showed the knob to anyone browsing
+    a run in the Temporal UI. It still keeps the retired field, `candidate_count`
+    and the empty `allowed_unhealthy` lists out. Absent on the wire decodes back
+    to the same default, so nothing reading a payload changes — and a run that
+    does not use them records byte-for-byte what it recorded before.
     """
 
     _quiet_defaults: ClassVar[tuple[str, ...]] = ()
@@ -55,7 +64,12 @@ class _QuietDefaults(BaseModel):
 
 
 class WaivedHealthCheck(BaseModel):
-    """One health refusal add-server-to-mce did NOT apply, because the request asked (`allow_unhealthy`).
+    """One health refusal add-server-to-mce did NOT apply, because the request asked.
+
+    Since 2026-11-26 the request asks with `max_health`: a server whose tier is
+    worse than HEALTHY yet within it is recorded as `server-scan-health`. A run
+    recorded with the retired `allow_unhealthy` waived more, each with its own
+    `check`.
 
     `check` names the rule — `server-scan-health` (its health tier, every
     category worse than HEALTHY listed), `network-health` (its network
@@ -864,11 +878,18 @@ class AddServerToMceInput(_QuietDefaults):
     `vlan_id` field — a caller-supplied VLAN could contradict the segment the
     MCE actually owns.
 
-    `allow_unhealthy` is the HIDDEN option (CLAUDE.md §4): install the named
-    server although its own condition fails a health check — fewer than two
-    link-up NICs, a RAID or storage fault, any health tier server-scan reports —
-    never past a safety refusal. Only with `server_name`. False for every run
-    recorded before it, and left out of the payload while false.
+    `max_health` is the worst server-scan health tier the server may have
+    (CLAUDE.md §4): HEALTHY takes that tier only; WARNING, MAJOR or CRITICAL
+    accept it and every better one, and server-scan hands out the best it has
+    first. For a pool draw and a named server alike; server-scan still requires
+    the network HEALTHY at every tier. Its default, HEALTHY, is what every run
+    recorded before it (2026-11-26) asked for, so their input decodes to it.
+
+    `allow_unhealthy` was the hidden option `max_health` replaced: install the
+    named server although its own condition failed a health check — fewer than
+    two link-up NICs, a RAID or storage fault, any tier — never past a safety
+    refusal. The API refuses it now; it stays only because runs recorded with
+    it carry it, and is left out of the payload while false.
 
     `candidate_count` sized the candidate draw of a run recorded before
     `add-server-allocates-one-server` (2026-11-17). A run started since asks
@@ -885,6 +906,7 @@ class AddServerToMceInput(_QuietDefaults):
     server_name: str | None = None
     candidate_count: int = Field(default=3, ge=1, le=20)
     labels: dict[str, str] = Field(default_factory=dict)
+    max_health: MaxHealth = "HEALTHY"
     allow_unhealthy: bool = False
 
 
@@ -910,8 +932,10 @@ class AddServerToMceProgress(_QuietDefaults):
     Temporal".
 
     `allowed_unhealthy` lists the health refusals waived for the server being
-    installed (`allow_unhealthy`) — here as well as on the result, because a
-    run that FAILS has no result to say it. Left out while empty.
+    installed — its tier, when worse than HEALTHY within `max_health` (or,
+    for a run recorded with it, what `allow_unhealthy` waived) — here as well
+    as on the result, because a run that FAILS has no result to say it. Left
+    out while empty.
     """
 
     _quiet_defaults: ClassVar[tuple[str, ...]] = (
@@ -989,7 +1013,8 @@ class AddServerToMceResult(_QuietDefaults):
     # for result payloads recorded before the field existed.
     pxe_registered: bool = False
     # Every health refusal waived for this server, with what was observed —
-    # only ever non-empty when the request asked (`allow_unhealthy`).
+    # only ever non-empty when the request asked: its tier, worse than HEALTHY
+    # within `max_health` (or what a run recorded with `allow_unhealthy` waived).
     allowed_unhealthy: list[WaivedHealthCheck] = Field(default_factory=list)
     # What differed in an NMStateConfig this run found under the server's name
     # and replaced. Empty when there was none or it matched, and in results

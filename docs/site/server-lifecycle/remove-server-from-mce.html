@@ -464,27 +464,48 @@
         <div class="endpoint-head">
           <span class="method">POST</span>
           <span class="path">/workflows/server-lifecycle/remove-server-from-mce</span>
-          <span class="ret">202 &middot; 409 if that server is already being removed &middot; 422 on a bad body</span>
+          <span class="ret">202 &middot; 409 if that one server is already being removed &middot; 422 on a bad body</span>
         </div>
         <div class="endpoint-body">
-          <p>One server, on one MCE. <code>server_name</code> is the server&rsquo;s name;
-          <code>mce_cluster</code> is accepted with or without <code>ocp4-</code> (the run always uses the
-          prefixed name) and is needed because it names the activity queue of the worker inside that MCE;
-          <code>namespace</code>, where the BMH, NMStateConfig and Agent live, defaults to
-          <code>inventory</code>.</p>
-          <pre><span class="c">// request</span>
+          <p>Servers on one MCE, <b>each its own run</b>. <code>server_names</code> is one server&rsquo;s
+          name or a list of 1&ndash;20, each once (case-insensitively), as add-server-to-mce and
+          uninstall-server-from-hc take it (since 2026-11-26); <code>mce_cluster</code> is accepted with or
+          without <code>ocp4-</code> (the run always uses the prefixed name) and is needed because it names
+          the activity queue of the worker inside that MCE; <code>namespace</code>, where the BMH,
+          NMStateConfig and Agent live, defaults to <code>inventory</code>. The reply follows what was sent:
+          one name is one run, a list is a per-run report &mdash; even a list of one.</p>
+          <pre><span class="c">// request — one server</span>
 {
-  "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
-  "mce_cluster": "mce-bat-yam-01",
-  "namespace":   "inventory"                    <span class="c">// optional, default "inventory"</span>
+  "server_names": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+  "mce_cluster":  "mce-bat-yam-01",
+  "namespace":    "inventory"                   <span class="c">// optional, default "inventory"</span>
 }
 
 <span class="c">// 202 response</span>
 { "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12345", "run_id": "…" }
 
 <span class="c">// 409 response — a removal of that server is still running</span>
-{ "detail": "A remove-server-from-mce run is already in flight for ocp-cisco-m6-bat-yam-64c-512gb-WZP12345" }</pre>
+{ "detail": "A remove-server-from-mce run is already in flight for server ocp-cisco-m6-bat-yam-64c-512gb-WZP12345" }
+
+<span class="c">// request — several servers</span>
+{
+  "server_names": [ "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+                    "ocp-cisco-m6-bat-yam-64c-512gb-WZP12346" ],
+  "mce_cluster":  "mce-bat-yam-01"
+}
+
+<span class="c">// 202 response — a server already being removed is "already_running", not a 409</span>
+{ "started": 1, "already_running": 1, "failed": 0,
+  "results": [ { "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12345",
+                 "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12345",
+                 "status": "started", "run_id": "…" },
+               { "server_name": "ocp-cisco-m6-bat-yam-64c-512gb-WZP12346",
+                 "workflow_id": "remove-server-from-mce-ocp-cisco-m6-bat-yam-64c-512gb-wzp12346",
+                 "status": "already_running" } ] }</pre>
           <p class="note">The body <b>forbids unknown fields</b> (422), and every field must be non-empty.
+          The old <code>server_name</code> field is a 422 pointing at <code>server_names</code>. A start
+          Temporal refuses is a 502 for one name and a <code>failed</code> item, which stops none of the
+          others, in a list.
           The id is the machine, lowercased, so one server is one removal however its serial was typed &mdash;
           and the same id whether it was started here or as another run&rsquo;s child.</p>
           <p class="note"><code>POST /workflows/server-lifecycle/remove-server</code>, the name before
@@ -548,7 +569,7 @@
       <table>
         <thead><tr><th>field</th><th>required</th><th>meaning</th></tr></thead>
         <tbody>
-          <tr><td class="k">server_name</td><td class="muted">yes</td><td class="muted">The server&rsquo;s name. Lowercased for the BMH name, the NMStateConfig name and the workflow id.</td></tr>
+          <tr><td class="k">server_names</td><td class="muted">yes</td><td class="muted">One server&rsquo;s name, or a list of 1&ndash;20, each once &mdash; one run per server, each started with its own <code>server_name</code>. Lowercased for the BMH name, the NMStateConfig name and the workflow id.</td></tr>
           <tr><td class="k">mce_cluster</td><td class="muted">yes</td><td class="muted">The MCE, with or without <code>ocp4-</code>. Picks the queue <code>server-lifecycle-activity-&lt;mce_cluster&gt;</code>.</td></tr>
           <tr><td class="k">namespace</td><td class="muted">no &mdash; <code>inventory</code></td><td class="muted">The InfraEnv&rsquo;s namespace on the MCE. The recorded run always carries it.</td></tr>
         </tbody>

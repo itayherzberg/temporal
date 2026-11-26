@@ -352,8 +352,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (the operator, 2026-11-19: `c200-mtl-haifa-az1` → `^ocp-c200-mtl-haifa-`,
   `pool_prefix_from_name`, `_POOL_WORDS`) — the allocation's input is not
   compared on replay. The trailing `-` is load-bearing, the operator 2026-11-17:
-  `…-five` must not draw `…-five2-…`) | name, `max_health:
-  HEALTHY`, `min_nic_macs: 2`, holder, workflow id, mce_cluster, infra_env,
+  `…-five` must not draw `…-five2-…`) | name, `max_health` (the request's,
+  `HEALTHY` unless sent — the `max_health` bullet below), `min_nic_macs: 2`, holder, workflow id, mce_cluster, infra_env,
   namespace, `ttl_seconds` = the install TTL}: server-scan draws a candidate,
   LOCKS it for the run, live-rechecks it against its vendor manager WHILE locked
   and returns it, or releases it and tries its next (≤ 5). So the server comes
@@ -394,8 +394,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   fewer than two ports with a MAC (nothing to bond) is still `no-bond`. A MAC
   the limb cannot use is its `InvalidMacError` (permanent) before the
   BareMetalHost or the NMStateConfig is written. A server the allocation
-  refused that the run takes anyway (own leftover lock, `allow_unhealthy`) is
-  judged as before.
+  refused that the run takes anyway (own leftover lock; a run recorded with
+  `allow_unhealthy`) is judged as before.
   **No Agent in the hour → MAINTENANCE, then the release** (the operator, same
   day: "put the server in maintenance and then release the server"):
   `put_server_in_maintenance` (`PUT /servers/{id}/maintenance`, a reason naming
@@ -412,7 +412,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   ADR-0035, `POST`/`DELETE /servers/{id}/reservation`, `reserve_server`/
   `release_server` on the MCE's queue) — taken by the allocation itself since
   2026-11-17, and by `reserve_server` only for a named server the allocation
-  refused that the run takes anyway (its own leftover lock, `allow_unhealthy`).
+  refused that the run takes anyway (its own leftover lock; a run recorded with `allow_unhealthy`).
   server-scan lists a machine AVAILABLE until a cluster reports it, while the
   BareMetalHost probe only sees the run's OWN MCE — so without the lock a server
   installed into MCE-A is drawn again for MCE-B. Holder `add-server-to-mce` +
@@ -555,7 +555,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (`workflow_domains/server_lifecycle/remove_server_from_mce.py`, own queue
   `remove-server-from-mce-workflow`, id `remove-server-from-mce-<server lowercased>`, API
   `POST /workflows/server-lifecycle/remove-server-from-mce`, `namespace` defaulting to
-  `inventory`.) It finds the host's Agents by BMAC's `agent-install.openshift.io/bmh`
+  `inventory`; `server_names` — a string or a list of 1-20, each once case-insensitively — as
+  add-server-to-mce and uninstall-server-from-hc take it (the operator, 2026-11-26): a string is
+  `{workflow_id, run_id}` and a 409 while it runs, a list the per-run report (`ServerRunItem`), the
+  old `server_name` a 422 pointing at it. `RemoveServerFromMceRequest` is its OWN model with
+  `run_input()`, each run still ONE server.) It finds the host's Agents by BMAC's `agent-install.openshift.io/bmh`
   label or by ANY MAC of the machine — from the BMH / NMStateConfig and every
   MAC server-scan holds for the name (`GET /servers?search=` + exact name on
   `/servers/{id}`, never `/servers/available`), which is what finds an Agent
@@ -820,7 +824,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (canonicalised), `cluster` (the day1 file's name), `nodepool` and `replicas`
   (0 allowed), plus the optional scale-down fields below; a 409 too while
   `upgrade-cluster-<cluster>` is RUNNING, since a replicas commit under an
-  upgrade stops it at its next commit.) Designed with the operator 2026-11-03.
+  upgrade stops it at its next commit. Swagger's Example Value is placeholders —
+  `"string"`, `"integer"` for `replicas`, the two scale-down fields `""` — and
+  `""` in either of those is read as not sent (the operator, 2026-11-26:
+  Swagger made up a random string for each pattern-checked name.)) Designed with the operator 2026-11-03.
   The pieces that are decisions:
   - **ONE NodePool, by name, ALWAYS** — `replicas` is that NodePool's own, set
     EXACTLY, NO balance rule, whatever its kind or platform, the others
@@ -1615,19 +1622,6 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   link-UP ports read), so such a server is never handed to a run and the run
   no longer refuses on link state itself (ONE SERVER PER RUN, above); a run
   recorded before still does.
-- **add-server-to-mce's `allow_unhealthy` is HIDDEN ON PURPOSE — not dead code.** The operator's
-  "easter egg" (2026-10-31), after an incident that had to install servers with one NIC up
-  and no RAID. Out of OpenAPI/Swagger (`SkipJsonSchema`, pinned by `TestTheHiddenAllowUnhealthy`),
-  the README, the docs site and every UI; left out of payloads while unused (`_QuietDefaults`),
-  so the Temporal UI does not show it either. Only with `server_names` (422 on a pool draw).
-  It waives HEALTH — the server's own condition: server-scan's health tier, network category,
-  BMC reachability, live recheck, and a bond member whose link is not UP (still two members on
-  distinct ports from `interfaces[]`, nic1 the first link-UP NIC) — NEVER safety: unknown to
-  server-scan, claimed, contested, maintenance, another run's lock, InfraEnv, BMC credentials,
-  a BMH/Agent present. A named machine the allocation refuses is read once more
-  (`lookup_install_candidate`) and sorted by `health_waiver.py`; every waiver lands in
-  `allowed_unhealthy` (progress, result, each create's input). No patch gate: no recorded run
-  carries the field.
 - **Every install labels its BareMetalHost, NMStateConfig and BMC Secret
   `redbull.io/installed-by: <the add-server-to-mce RUN id>`** (2026-11-26, the naming
   convention's §3 and AD37; raised in PR #28's review). Bare metal and VM alike. Why: an install
@@ -1658,6 +1652,31 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   lost, and retried on an old one can leave both names; the next replace step or removal
   clears it. Delete `legacy_nmstate_config_name` and its reads once `oc get nmstateconfig -A`
   shows no `nmstate-config-*` on any MCE.
+- **add-server-to-mce's `max_health` is the worst server-scan health tier a run accepts — a LEVEL,
+  shown in Swagger, default `HEALTHY`** (the operator, 2026-11-26: "the default is healthy servers
+  … if i give him severity major it can install warning, major and healthy, first search for
+  healthy, then warning and then major"). `HEALTHY` / `WARNING` / `MAJOR` / `CRITICAL`
+  (`shared.models.server_lifecycle.MaxHealth`, `HEALTH_TIERS` best first; accepted in ANY case and
+  upper-cased at the edge, the operator the same day — on the request model only, so a run's input
+  always carries server-scan's spelling), for a pool draw AND
+  `server_names` alike, carried on `AddServerToMceInput.max_health` and sent to the allocation as
+  is: server-scan's own `max_health` (its ADR-0063) tries the best tier first and requires the
+  NETWORK category HEALTHY at every tier, so no level installs a server with one NIC up. A server
+  installed below HEALTHY lands in `allowed_unhealthy` (`server-scan-health`, `overall WARNING,
+  accepted by max_health MAJOR`; progress, result, each create's input); a named re-run meeting
+  its own lock judges the record's tier against it (`health_findings(record, max_health)`,
+  `accepted_below_healthy`). No patch gate: the default is what every recorded run asked for,
+  and the allocation's input is not compared on replay.
+  **It REPLACED `allow_unhealthy` — do not re-add it** (the operator, same day, choosing to lose
+  its network waiver). That was the hidden "easter egg" (2026-10-31, after an incident that
+  installed servers with one NIC up and no RAID): out of Swagger, the README, the docs and every
+  UI, only with `server_names`, waiving the tier, the network category, BMC reachability, the
+  live recheck and a link-down bond member — never safety. The API answers it with a 422
+  pointing at `max_health` (`_refuse_allow_unhealthy`); it stays on `AddServerToMceInput`
+  (quiet at its default) and in the workflow ONLY because runs recorded with it carry it (golden
+  `allow-unhealthy-one-nic`, `TestAllowUnhealthy`): its path — `lookup_install_candidate`,
+  `health_waiver.py`'s waivers, `allow_link_down`, `AllowUnhealthyNeedsServerNameError` — goes once
+  no run started with it can remain.
 - **A conflicting NMStateConfig is REPLACED** (the operator, 2026-10-31: an install failed on an
   AlreadyExists NMStateConfig, and deleting it by hand was the only way on).
   `replace_conflicting_nmstate_config` runs once per candidate right after its lock and BEFORE
@@ -2557,10 +2576,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   is a 422, never silently ignored; `candidate_count` is a 422 anywhere since 2026-11-17, saying
   it was removed. `namespace` and `labels` are HIDDEN from Swagger (`SkipJsonSchema`; the
   operator, 2026-11-09 — expert knobs, so Swagger shows `infra_env`, `mce_cluster`, `count`,
-  `server_names`), yet accepted, validated and used as before, defaults unchanged;
+  `server_names` and, since 2026-11-26, `max_health`), yet accepted, validated and used as before, defaults unchanged;
   `TestTheHiddenExpertFields` pins both halves. Hidden is not
-  protected: the API has no auth. Still documented in the README and the docs page, unlike
-  `allow_unhealthy`. `AddServerToMceRequest` is therefore its
+  protected: the API has no auth. Still documented in the README and the docs page.
+  `allow_unhealthy` is a 422 pointing at `max_health` (§4). `AddServerToMceRequest` is therefore its
   OWN model, not an AddServerToMceInput subclass: one request is many runs, each built by
   `run_input` with ONE `server_name`; `test_every_run_field_can_be_sent` keeps the two in step,
   and the old `server_name` field is a 422 pointing at `server_names`. Decided with the operator

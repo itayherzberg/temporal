@@ -219,7 +219,7 @@ def _log_waived(request: BmhResourceRequest) -> None:
     """Say, on every create of such an install, which health refusals the request waived."""
     if request.allowed_unhealthy:
         activity.logger.warning(
-            "%s is installed with health checks WAIVED on request (allow_unhealthy): %s",
+            "%s is installed with health checks WAIVED on request (max_health): %s",
             request.server_name,
             "; ".join(f"{w.check}: {w.observed}" for w in request.allowed_unhealthy),
         )

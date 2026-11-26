@@ -1079,22 +1079,26 @@ function uninstallDialog() {
 }
 
 function removeDialog() {
+  const names = (form) => form.querySelector("#f-names").value.split(/[\s,]+/).filter(Boolean);
   openDialog({
-    title: "Remove a server from an MCE's inventory", path: REMOVE, route: "remove-server-from-mce", danger: true,
-    explain: "For a server that is only inventory: if its Agent is bound to a cluster, the run fails having changed nothing. A server that has nothing on the MCE completes as a no-op.",
+    title: "Remove servers from an MCE's inventory", path: REMOVE, route: "remove-server-from-mce", danger: true,
+    explain: "For servers that are only inventory: if a server's Agent is bound to a cluster, its run fails having changed nothing. A server that has nothing on the MCE completes as a no-op. Every server is its own run.",
     fields: `
-      <label for="f-server">Server <span class="hint">its server-scan name</span></label>
-      <input id="f-server" data-send="remove-server-from-mce:server_name" required autocomplete="off" spellcheck="false">
+      <label for="f-names">Server names <span class="hint">server-scan's names, one per line, up to 20</span></label>
+      <textarea id="f-names" rows="4" required spellcheck="false" data-send="remove-server-from-mce:server_names"></textarea>
       <label for="f-mce">MCE <span class="hint">with or without its ocp4- prefix</span></label>
       <input id="f-mce" data-send="remove-server-from-mce:mce_cluster" required autocomplete="off" spellcheck="false">
-      <div class="confirm"><p><b>This cannot be undone.</b> The host is powered off, then its BareMetalHost, NMStateConfig and Agent are deleted and its MACs cleared from the site's PXE VM.</p>
-        <label for="f-confirm">Type the server name again to confirm</label>
+      <div class="confirm"><p><b>This cannot be undone.</b> Each server's NMStateConfig and BareMetalHost are deleted (metal3 powers the host off), then its Agent, and its MACs are cleared from the site's PXE VM.</p>
+        <label for="f-confirm" id="f-confirm-label">Type the server name again to confirm</label>
         <input id="f-confirm" autocomplete="off" spellcheck="false"></div>`,
     ready: (form) => {
-      const name = form.querySelector("#f-server").value.trim();
-      return Boolean(name) && form.querySelector("#f-confirm").value.trim() === name;
+      const list = names(form);
+      const expected = list.length === 1 ? list[0] : String(list.length);
+      form.querySelector("#f-confirm-label").textContent = list.length > 1
+        ? `Type the number of servers (${list.length}) to confirm` : "Type the server name again to confirm";
+      return list.length > 0 && form.querySelector("#f-confirm").value.trim() === expected;
     },
-    sent: (body) => { toast(`Started ${body.workflow_id}`); return body.workflow_id; },
+    sent: reportStarted,
   });
 }
 
