@@ -115,7 +115,9 @@ SCENARIOS: dict[str, Scenario] = {
 
 async def _record(name: str) -> WorkflowHistory:
     scenario = SCENARIOS[name]
-    async with _Harness(make_vm_mocks(**scenario.mocks)) as client:
+    # A cached brain: the history is replayed whole right after (and the Agent's
+    # hour, replayed on every poll, outlasts the 60 s the run is given).
+    async with _Harness(make_vm_mocks(**scenario.mocks), replay_every_task=False) as client:
         CHILD["mode"] = scenario.child
         handle = await client.start_workflow(
             AddServerToMceWorkflow.run,

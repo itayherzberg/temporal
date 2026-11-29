@@ -222,12 +222,16 @@ class _Harness:
 
     def __init__(
         self, mocks, *, mce_queue: str = MCE_QUEUE, child: bool = True, kv_worker: bool = True,
-        real_time: bool = False,
+        real_time: bool = False, replay_every_task: bool = True,
     ) -> None:
         self._calls, self._segment_acts, self._server_acts, self._kv_acts = mocks
         self._mce_queue = mce_queue
         self._child = child
         self._kv_worker = kv_worker
+        # False for a run that sits out the Agent's hour: replaying its whole
+        # history on each of ~120 polls took 200 s, past `_result`'s 60. Its
+        # determinism is the replay tests' (the vm-* scenarios and goldens).
+        self._replay_every_task = replay_every_task
         # A real Temporal dev server on the wall clock, for what the time-skipping
         # test server does not do as Temporal does (a parent's close policy).
         self._real_time = real_time
@@ -261,6 +265,8 @@ class _Harness:
     def _new_brain(self) -> Worker:
         # No cache: every workflow task replays the run from its history, so each
         # test also proves the branch is deterministic.
+        if not self._replay_every_task:
+            return Worker(self.client, task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE, workflows=[AddServerToMceWorkflow])
         return Worker(
             self.client, task_queue=ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
             workflows=[AddServerToMceWorkflow], max_cached_workflows=0,
@@ -570,7 +576,7 @@ class TestARunThatDoesNotEndWithAnAgentLeavesNoVm:
     async def test_no_agent_the_host_comes_out_of_the_mce_then_the_vm_is_deleted(self):
         mocks = make_vm_mocks(agent_never_for={VM})
         calls = mocks[0]
-        async with _Harness(mocks) as client:
+        async with _Harness(mocks, replay_every_task=False) as client:
             handle = await _start(client)
             failure = await _failure(handle)
             progress = await _progress(handle)
@@ -596,7 +602,7 @@ class TestARunThatDoesNotEndWithAnAgentLeavesNoVm:
     async def test_a_baremetalhost_metal3_will_not_let_go_keeps_the_vm(self):
         mocks = make_vm_mocks(agent_never_for={VM}, bmh_stays_deleting={VM})
         calls = mocks[0]
-        async with _Harness(mocks) as client:
+        async with _Harness(mocks, replay_every_task=False) as client:
             failure = await _failure(await _start(client))
 
         assert failure.type == AgentNeverAppearedError.__name__
@@ -651,7 +657,7 @@ class TestARunThatDoesNotEndWithAnAgentLeavesNoVm:
 
     async def test_a_vm_its_cluster_will_not_delete_is_named_with_its_label(self):
         mocks = make_vm_mocks(agent_never_for={VM}, delete_error=KvClusterAccessError("403: delete virtualmachines"))
-        async with _Harness(mocks) as client:
+        async with _Harness(mocks, replay_every_task=False) as client:
             failure = await _failure(await _start(client))
 
         assert failure.type == AgentNeverAppearedError.__name__
@@ -741,7 +747,7 @@ class TestACancelLeavesNoVm:
         """The VM is deleted only after remove-server-from-mce took the host out."""
         mocks = make_vm_mocks(agent_never_for={VM}, bmh_stays_deleting={VM})
         calls = mocks[0]
-        harness = _Harness(mocks)
+        harness = _Harness(mocks, replay_every_task=False)
         async with harness as client:
             handle = await _start(client)
             await _until_phase(handle, "awaiting-agent")
