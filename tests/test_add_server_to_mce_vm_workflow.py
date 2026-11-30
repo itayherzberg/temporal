@@ -148,7 +148,11 @@ class _FakeCreateVm:
 @workflow.defn(name="RemoveServerFromMceWorkflow", sandboxed=False)
 class _FakeRemoveServer:
     """remove-server-from-mce as a cancelled VM install meets it: the host taken out — or,
-    with CHILD["remove"] == "fail", a BareMetalHost metal3 would not let go within its wait."""
+    with CHILD["remove"] == "fail", a BareMetalHost metal3 would not let go within its wait.
+
+    By default a removal from BEFORE it deleted a VM (no `vm_removed` key); with
+    CHILD["remove"] == "took-the-vm" one that deleted the VM itself, and with
+    "kept-the-vm" one that reports it did not."""
 
     @workflow.run
     async def run(self, run_args: RemoveServerFromMceRunArgs) -> RemoveServerFromMceResult:
@@ -159,9 +163,12 @@ class _FakeRemoveServer:
                 f"BareMetalHost {request.server_name} is still deleting after 15 min",
                 type=BmhDeletionTimeoutError.__name__,
             )
+        reported = {}
+        if CHILD.get("remove") in ("took-the-vm", "kept-the-vm"):
+            reported = {"vm_removed": CHILD["remove"] == "took-the-vm", "vm_kv_cluster": KV_CLUSTER}
         return RemoveServerFromMceResult(
             server_name=request.server_name, namespace=request.namespace,
-            mce_cluster=request.mce_cluster, found=True, powered_off=True,
+            mce_cluster=request.mce_cluster, found=True, powered_off=True, **reported,
         )
 
 
@@ -703,6 +710,59 @@ class TestACancelLeavesNoVm:
         assert f"{VM} taken out of the MCE" in progress.cancel_rollback
         assert "was deleted" in progress.cancel_rollback
         _no_server_scan(calls)
+
+    async def test_a_removal_that_deleted_the_vm_itself_is_not_followed_by_a_second_delete(self):
+        """Item 5a (the operator, 2026-11-30): remove-server-from-mce deletes a VM host's VM through
+        delete-vm and says so; the rollback then leaves the VM to it."""
+        mocks = make_vm_mocks(agent_never_for={VM})
+        calls = mocks[0]
+        async with _Harness(mocks) as client:
+            CHILD["remove"] = "took-the-vm"
+            handle = await _start(client)
+            await _until_phase(handle, "awaiting-agent")
+            await handle.cancel()
+            progress = await _cancelled(handle)
+
+        assert CHILD["removals"] == [VM] and calls["delete_vm_on_cluster"] == []
+        assert f"and with it the VM {VM} on KV cluster {KV_CLUSTER}" in progress.cancel_rollback
+
+    async def test_a_removal_that_says_it_did_not_delete_the_vm_is_followed_by_the_delete(self):
+        mocks = make_vm_mocks(agent_never_for={VM})
+        calls = mocks[0]
+        async with _Harness(mocks) as client:
+            CHILD["remove"] = "kept-the-vm"
+            handle = await _start(client)
+            await _until_phase(handle, "awaiting-agent")
+            await handle.cancel()
+            progress = await _cancelled(handle)
+
+        assert len(calls["delete_vm_on_cluster"]) == 1 and "was deleted" in progress.cancel_rollback
+
+    async def test_the_rollbacks_vm_delete_waits_for_its_cluster_for_as_long_as_it_takes(self):
+        """No schedule-to-close any more (2026-11-30; 10 min before): the delete is scheduled with
+        no bound but its attempt's, the run sits in `deleting-vm` while the KV cluster's worker is
+        away, and its delete lands once the worker is back."""
+        mocks = make_vm_mocks(agent_never_for={VM})
+        calls = mocks[0]
+        async with _Harness(mocks, kv_worker=False) as client:
+            handle = await _start(client)
+            await _until_phase(handle, "awaiting-agent")
+            await handle.cancel()
+            ended = asyncio.ensure_future(_cancelled(handle))  # skips the settle wait
+            await _until_phase(handle, "deleting-vm")
+            history = await handle.fetch_history()
+            [scheduled] = [
+                event.activity_task_scheduled_event_attributes for event in history.events
+                if event.HasField("activity_task_scheduled_event_attributes")
+                and event.activity_task_scheduled_event_attributes.activity_type.name == "delete_vm_on_cluster"
+            ]
+            # Unset bounds are filled in by the server with the run's own (years), never minutes.
+            assert scheduled.schedule_to_close_timeout.ToTimedelta() > timedelta(days=1)
+            assert scheduled.schedule_to_start_timeout.ToTimedelta() > timedelta(days=1)
+            assert not ended.done() and calls["delete_vm_on_cluster"] == []
+            async with Worker(client, task_queue=KV_QUEUE, activities=mocks[3]):
+                progress = await ended
+        assert len(calls["delete_vm_on_cluster"]) == 1 and "was deleted" in progress.cancel_rollback
 
     async def test_once_the_child_has_completed_the_cancel_still_finds_the_vm(self):
         """The cancel and the child's completion in ONE workflow task: the VM is known, and deleted.

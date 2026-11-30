@@ -230,7 +230,9 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
     (`GET /servers?search=`, confirmed by exact name). server-scan's MACs are
     what find an Agent whose BMH and NMStateConfig are gone. Each Agent comes
     back with the cluster it is bound to, if any. Absent resources and a server
-    server-scan does not know are not errors.
+    server-scan does not know are not errors. A VM's BareMetalHost also says
+    where its VM lives — its `redbull.io/kv-cluster` and `redbull.io/created-by`
+    labels, reported as `vm_kv_cluster` / `vm_created_by` (None when absent).
 
     Raises ServerScanAuthError (non-retryable) on a rejected token; server-scan
     unreachable is transient ServerScanError.

@@ -182,8 +182,9 @@ def make_mocks(
         calls["order"].append("inspect" if first else "verify")
         found = state if first else leftover
         if legacy_limb:
-            # A limb that predates `macs` sends a payload without the key.
-            return found.model_dump(exclude={"macs"})
+            # A limb that predates `macs` sends a payload without the key — nor the
+            # VM labels, which came after it.
+            return found.model_dump(exclude={"macs", "vm_kv_cluster", "vm_created_by"})
         return found
 
     @activity.defn

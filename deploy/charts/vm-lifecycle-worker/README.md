@@ -177,10 +177,12 @@ VolumeSnapshot, Secrets, `pods/exec`. **A claim's `delete` IS granted since 2026
 (it was on this list until then): delete-vm removes a deleted VM's own claims, which is the
 only way its volumes leave the storage array.
 
-A missing verb is `KvClusterAccessError` (403, permanent) on the create, the wait or a
-delete, and an `unreachable` row on the figures read. **So this chart ships BEFORE an image
-with delete-vm**: a new image on the old ClusterRole fails every delete-vm run at its first
-call, where an old image only answers "not registered" and the run waits.
+A missing verb is `KvClusterAccessError` (403) — permanent on create-vm's create and wait,
+an `unreachable` row on the figures read, and RETRIED by delete-vm (since 2026-11-30: its
+caller, remove-server-from-mce, has deleted the VM's host). **So this chart ships BEFORE an
+image with delete-vm**: a new image on the old ClusterRole leaves every VM removal on this
+cluster waiting at its first delete-vm call until the chart is synced, where an old image
+only answers "not registered" and the run waits.
 
 ## Network
 

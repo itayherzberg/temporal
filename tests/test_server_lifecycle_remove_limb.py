@@ -147,6 +147,26 @@ class TestInspect:
         state = await activities.inspect_inventory_host(REF)
         assert state.macs == [] and "macs" in state.model_fields_set
 
+    async def test_a_vms_host_says_where_its_vm_lives(self, cluster):
+        """add-server-to-mce labels a VM's BareMetalHost; the removal follows them to the VM."""
+        fake = _FakeCluster()
+        fake.objects[("baremetalhosts", BMH)]["metadata"] = {"labels": {
+            "redbull.io/kv-cluster": "ocp4-prod-kv-five-az1-a",
+            "redbull.io/created-by": "0196f6a2-1111-7222-8333-444455556666",
+        }}
+        cluster(fake)
+        state = await activities.inspect_inventory_host(REF)
+        assert (state.vm_kv_cluster, state.vm_created_by) == (
+            "ocp4-prod-kv-five-az1-a", "0196f6a2-1111-7222-8333-444455556666",
+        )
+
+    @pytest.mark.parametrize("bmh", [True, False], ids=["bare-metal-host", "no-host"])
+    async def test_no_labels_is_none_and_the_keys_are_still_emitted(self, cluster, bmh):
+        cluster(_FakeCluster(bmh=bmh))
+        state = await activities.inspect_inventory_host(REF)
+        assert (state.vm_kv_cluster, state.vm_created_by) == (None, None)
+        assert {"vm_kv_cluster", "vm_created_by"} <= state.model_fields_set
+
 
 SS = "http://server-scan.test/api/v1"
 

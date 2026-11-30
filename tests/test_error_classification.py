@@ -411,8 +411,9 @@ class TestDeleteVmClassification:
         for name in listed:
             assert isinstance(getattr(exceptions, name, None), type), name
         assert not _workflow_raised_errors() & listed
-        # A 403 is permanent here as for create-vm: the chart's ClusterRole ships before the image.
-        assert listed == {"KvClusterAccessError", "KvClusterMismatchError", "VmIdentityConflictError", "VmRequestRejectedError"}
+        # A 403 is RETRIED here, unlike create-vm (the operator, 2026-11-30, "wait forever"): the
+        # caller has deleted the host whose labels were the only record of where the VM lives.
+        assert listed == {"KvClusterMismatchError", "VmIdentityConflictError", "VmRequestRejectedError"}
         assert policy.maximum_attempts == 0 and policy.maximum_interval is not None  # unbounded, capped
 
     def test_the_list_is_derived_from_classes_and_every_type_is_a_class(self):
@@ -460,9 +461,19 @@ class TestDeleteVmClassification:
             if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "execute_activity"
         ]
         assert len(calls) == 3
-        # Only the inspection may fail the run for want of a worker: nothing is written before it.
+        # No call may fail the run for want of a worker (2026-11-30): the inspection's 5-min
+        # limit went with "wait forever".
         limited = [call.args[0].id for call in calls if any(k.arg == "schedule_to_start_timeout" for k in call.keywords)]
-        assert limited == ["inspect_vm_for_deletion"]
+        assert limited == []
+
+    def test_the_removal_retries_a_403_on_a_vms_check_and_stops_only_on_a_wrong_vm(self):
+        """remove-server-from-mce's check of a VM's identity, on its KV cluster, before the host is
+        touched: the same classification as delete-vm's, and no pick-up limit."""
+        from workflow_domains.server_lifecycle import remove_server_from_mce
+
+        listed = set(remove_server_from_mce._VM_RETRY_POLICY.non_retryable_error_types or [])
+        assert listed == {"KvClusterMismatchError", "VmIdentityConflictError", "VmRequestRejectedError"}
+        assert remove_server_from_mce._VM_RETRY_POLICY.maximum_attempts == 0
 
 
 class TestProvisionClusterClassification:

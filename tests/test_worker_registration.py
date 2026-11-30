@@ -535,6 +535,14 @@ def test_create_vm_reaches_the_day1_reader_on_the_hub_and_the_worker_inside_a_kv
     assert "list_kv_clusters" not in interface
 
 
+def test_the_removal_checks_a_vms_identity_on_its_kv_clusters_own_worker():
+    """remove-server-from-mce reads the VM through delete-vm's own inspection, on the queue of the
+    KV cluster the host's label names — the worker inside that cluster, which registers it."""
+    sent = dict(_dispatched("workflow_domains/server_lifecycle/remove_server_from_mce.py"))
+    assert sent["inspect_vm_for_deletion"] == "vm_lifecycle_activity_queue"
+    assert "inspect_vm_for_deletion" in _registered_activities(_WORKERS["vm_lifecycle_activity_queue"])
+
+
 def test_the_kv_worker_polls_the_queue_built_from_its_own_cluster_name():
     """The hub builds the queue from the day1 file name; the worker from KV_CLUSTER. One builder."""
     tree = _tree("activities/vm_lifecycle/worker_init.py")

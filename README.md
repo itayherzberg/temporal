@@ -934,10 +934,15 @@ array, with no call to any storage system. Full page:
 
 It has **no route** (decided 2026-11-26): it holds no MCE credential, so it cannot check
 that the VM's BareMetalHost is gone, and metal3 needs the VM's Redfish to release a host.
-`remove-server-from-mce` stays the one public way to remove a VM and is to start
-`delete-vm` as its child — **a later change; nothing starts it yet** but tests and the
-Temporal CLI. Id `delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`, input
+`remove-server-from-mce` is the one public way to remove a VM: since 2026-11-30, for a
+host whose BareMetalHost carries `redbull.io/kv-cluster` and `redbull.io/created-by`, it
+checks the VM with this workflow's own inspection BEFORE touching the host, and starts
+`delete-vm` as its awaited child the moment metal3 has let the host go (ABANDON, never
+handed the parent's cancel). A person may still start it with the Temporal CLI. Id
+`delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`, input
 `kv_cluster`, `namespace`, `vm_name`, `mce_cluster` (+ optional `created_by`, `mac`, `why`).
+**It never gives up on its cluster** (the operator, 2026-11-30): its parent has deleted
+the host whose labels were the only record of where the VM lives.
 
 1. **inspecting** — the VM must carry `redbull.io/created-by` (a hand-made VM is never
    deleted), the caller's `redbull.io/mce`, and the run id and MAC when the caller names
@@ -949,18 +954,23 @@ Temporal CLI. Id `delete-vm-<kv cluster>_<vm name>`, queue `delete-vm-workflow`,
    DataVolumes, each claim's CDI VolumeImportSource and every claim. A running VM is
    deleted too (`was_running`). NEVER a PersistentVolume, a VolumeSnapshot or a pod.
 3. **awaiting-release** — one heartbeating activity, 8 s polls, 15 minutes that count only
-   the time the cluster was seen (an API outage or a worker that was away adds nothing).
-   A KV cluster with no worker fails the run at the inspection, before anything is written
-   (`KvClusterWorkerAbsentError`, 5 min).
+   the time the cluster was seen (an API outage or a worker that was away adds nothing);
+   while the VM, a DataVolume or a claim still stands, another 60-minute round, for as
+   long as it takes, `progress.remaining` naming its finalizers and the pods holding it.
+   No call has a schedule-to-start limit and a 403 is retried: a KV cluster with no
+   worker, or a ClusterRole not yet synced, is waited for. (Runs started before
+   2026-11-30 failed `KvClusterWorkerAbsentError` after 5 min with no worker, and
+   `VmDeletionTimeoutError` at the 15 minutes.)
 4. **Delete, then fail**: a `Retain` PersistentVolume, a PersistentVolume still there at
    the deadline, a snapshot of one of the VM's disks or a look-alike claim fails the run
    `VmVolumesLeftInStorageError` AFTER everything else went, naming each volume with its
-   CSI driver and volume handle; the VM, a DataVolume or a claim still there is
-   `VmDeletionTimeoutError`, naming the pods and finalizers holding it. A re-run resumes.
+   CSI driver and volume handle — and `remove-server-from-mce` then completes, listing it
+   in `vm_storage_left`. A re-run resumes.
 
 It needs the `vm-lifecycle-worker` chart's widened ClusterRole (claims `list, delete`,
 PersistentVolumes `get, list`, VolumeSnapshots `list`, VolumeImportSources `delete`):
-**ship the chart before the image**, or every run fails `KvClusterAccessError` (403).
+**ship the chart before the image**, or every VM removal on that cluster waits on a 403
+(`KvClusterAccessError`, retried) until it is.
 `create-vm` now also labels each VM `redbull.io/kv-cluster: <its KV cluster>`.
 
 ### `provision-cluster` — a hosted cluster from the YAML a person wrote
@@ -1082,7 +1092,7 @@ result.
 | `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
 | `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
 | `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
-| `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory |
+| `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory — a VM's host with its VM (delete-vm as a child, once metal3 let the host go) |
 | `POST /workflows/server-lifecycle/uninstall-server-from-hc` | one workflow PER server in `server_names`: out of its hosted cluster (if a node), ending once its Agent is free — it stays in the MCE (remove-server-from-mce takes it out) |
 | `POST /workflows/server-lifecycle/publish-infraenv-to-pxe-server` | an InfraEnv's current iPXE script onto its site's PXE VM |
 | `POST /workflows/server-lifecycle/update-nodepool` | one NodePool's replicas, by name (a scale-up or scale-down child); a scale-down may name its `server_names` or a `scale_down_policy` (OpenShift 4.19 and later only) |

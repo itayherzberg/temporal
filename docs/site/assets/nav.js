@@ -127,7 +127,7 @@
       // hub's Temporal. The zone's cluster list is day1's, read on
       // cluster-lifecycle-activity. kv-zone-lock, the per-zone lock, has no
       // route and is described on create-vm's page. delete-vm has no route
-      // either (a child workflow), and its own page.
+      // either (remove-server-from-mce's child, for a VM's host), and its own page.
       queue: "vm-lifecycle-activity-<kv cluster>",
       workflows: [
         {
@@ -138,7 +138,7 @@
         {
           name: "delete-vm",
           href: "/vm-lifecycle/delete-vm.html",
-          blurb: "one VM deleted by name with every volume of it · done when its PersistentVolumes are gone · child only, no route"
+          blurb: "one VM deleted by name with every volume of it · done when its PersistentVolumes are gone · remove-server-from-mce's child, no route"
         }
       ]
     }

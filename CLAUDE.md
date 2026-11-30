@@ -187,7 +187,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   it (§4); and `delete-vm`, on `delete-vm-workflow`, id `delete-vm-<kv cluster>_<vm name>`
   (2026-11-26) — it deletes ONE VM by name with every volume of it (§4). Those two have NO route and
   no docs page of their own (create-vm starts them, and describes them); delete-vm has NO route
-  either — it is to be remove-server-from-mce's child — and its own page. The zone's cluster list is NOT
+  either — it is remove-server-from-mce's child, for a VM's host (2026-11-30) — and its own page. The zone's cluster list is NOT
   this limb's: it is day1's, so `list_kv_clusters` lives on the cluster-lifecycle limb, which holds
   the day1 token (next bullet). create-vm's id is a SLOT of the InfraEnv on its MCE
   (`create-vm-<mce>_<infraEnv>_<slot>`, `shared/workflow_ids.py`): the VM's name is drawn inside the
@@ -626,6 +626,46 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (`lookup_server_membership`) and released ONLY when live, `add-server-to-mce`'s
   and for THIS MCE, never on found=false or a PXE failure, never failing the run
   (`lock_released`, `lock_detail`). Needs `delete` on agents in the limb's RBAC.
+  **A VM'S HOST TAKES ITS VM WITH IT** (with the operator 2026-11-26 … 2026-11-30; gated
+  `remove-server-deletes-vm`, asked ONLY when the inspection reports one of the labels, so bare
+  metal and every recorded run replay unchanged). `inspect_inventory_host` reports the
+  BareMetalHost's `redbull.io/kv-cluster` / `redbull.io/created-by` (`vm_kv_cluster` /
+  `vm_created_by`, always emitted; a limb predating them = bare metal). For such a host:
+  (1) `checking-vm` — delete-vm's own `inspect_vm_for_deletion` on the KV cluster's queue, BEFORE
+  anything is written: `VmIdentityConflictError` / `KvClusterMismatchError` fail the run with
+  nothing changed (a re-run works); one label without the other is `VmHostLabelsIncompleteError`,
+  nothing changed. (2) The host deleted and metal3 waited on, then (3) `deleting-vm` — delete-vm as
+  an AWAITED child, ABANDON, started the MOMENT metal3 let the host go (before the Secret's
+  delete), THEN the Agent, the PXE map and the check. HOST FIRST, VM SECOND, measured on
+  cluster-qcl8n 2026-11-30: metal3 releases the host in 39 s through the VM's kubevirt-redfish, in
+  12 min 49 s through error states (Ironic's deploy failing, deprovision ×3, power-off ×3, "Giving
+  up on host power off after 3 attempts") once the VM is gone — one sample each, fresh hosts only.
+  The convention said VM last; Idan-Maimon/kubevirt-workflows PR #3 changes it to this. FROM THE
+  CHECK ON, NOTHING MAY FAIL IN A WAY THAT NEEDS THE LABELS AGAIN (the operator: "wait forever"):
+  a re-run after the BareMetalHost is gone could not know a VM exists, and a manual start of
+  delete-vm is not an acceptable recovery. So: no MCE call of such a run has a schedule-to-start
+  limit; metal3 is waited on past 15 min, every 5 min (`BMH_DELETION_STUCK_POLL_INTERVAL`,
+  `progress.waiting_on`); delete-vm never gives up (next bullets); the removal's CANCEL is kept off
+  the child (`asyncio.ensure_future` + `workflow.wait`, add-server-to-mce → create-vm's pattern),
+  and a removal that fails or is cancelled after the host's delete was sent but before the child
+  started STARTS it on its way out (WF017's guard, `_cancel_requested`). Storage the array keeps
+  (`VmVolumesLeftInStorageError`) COMPLETES the removal, delete-vm's message in `vm_storage_left`
+  (the operator: "complete and list it"); any other child failure lets the MCE half finish, then
+  fails `DeleteVmFailedError` / `DeleteVmAlreadyRunningError` naming the values to start delete-vm
+  again with. `vm_removed` is set on EVERY result (False for bare metal) — add-server-to-mce's
+  cancel rollback keys on its presence. THE FINALIZER IDEA IS DROPPED (an own finalizer on the
+  BareMetalHost to keep its labels until delete-vm succeeded): the labels are in the run's history
+  from the inspection and in delete-vm's input once it starts. Accepted cost: a VM on a KV cluster
+  that never returns keeps its removal RUNNING, its Agent undeleted, until a person terminates it.
+  Deploy order: the brain, then the server-lifecycle limb (an older limb reports no labels: the
+  VM is left on its cluster, as before); a KV cluster whose worker predates delete-vm makes a VM
+  removal WAIT at `checking-vm`, before the host is touched.
+  WHAT THE LEAD ADDED BEYOND THE OPERATOR'S ANSWERS, AWAITING CONFIRMATION: metal3 waited on with
+  NO deadline for a VM's host (the operator was told 15 min; the reasoning: a failure there could
+  lose the labels if metal3 finished before the re-run); a removal that fails or is cancelled
+  after the host's delete starts delete-vm on its way out (which takes metal3's slow path if the
+  host is still deleting); one label without the other refused; the host delete is marked "made"
+  only once its call returned, so a cancel cutting that very call off is the one window left.
 - **uninstall-server-from-hc takes ONE server out of its hosted cluster and ENDS AT A
   FREE AGENT, whatever its Agent's state** (`workflow_domains/server_lifecycle/uninstall_server_from_hc.py`, own
   queue `uninstall-server-from-hc-workflow`, id `uninstall-server-from-hc-<server lowercased>`,
@@ -1382,9 +1422,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     MCE's inventory VLAN, as for every host. The BareMetalHost is the bare-metal body, plus two
     labels (2026-11-26, the naming convention's §4 since its PR #2): `redbull.io/kv-cluster: <the
     KV cluster's day1 file name>` and `redbull.io/created-by: <the create-vm child's RUN id>` —
-    the only record on the MCE of where the VM lives and which VM there, for remove-server-from-mce
-    to destroy it through delete-vm once the host is removed (that integration is NOT built, its
-    questions are the operator's to answer first). Ours win over a caller's `labels` of the same
+    the only record on the MCE of where the VM lives and which VM there, which remove-server-from-mce
+    follows to destroy it through delete-vm once metal3 let the host go (built 2026-11-30, its
+    bullet above). Ours win over a caller's `labels` of the same
     key; the NMStateConfig and the Secret get neither (all three get `installed-by`, below). The keys live in
     `shared/infraenv_names.py`, read by both sides; no patch — only an activity's input changed,
     and every `vm-*` golden replays. **Order: NMStateConfig → Secret → BareMetalHost** (bare-metal Redfish keeps
@@ -1415,8 +1455,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **A CANCEL**: during the child → the child is cancelled BY ID (phase
     `cancel-stopping-create-vm`), its real outcome read, and it removes its own VM — or, had
     it just completed, the VM is known and deleted here; after the VM → settle,
-    remove-server-from-mce as for a server, THEN the VM delete, bounded 10 min; after the Agent
-    → nothing. Guarded by the run's own id and `cancellation_reason` (WF017).
+    remove-server-from-mce as for a server — which deletes the VM itself through delete-vm once
+    the BareMetalHost existed, and says so (`vm_removed`), so the parent deletes it ONLY when that
+    key is absent (an older removal) or false (the cancel came before the BareMetalHost: no labels
+    to follow) — unbounded since 2026-11-30 (10 min before; the operator, "wait forever"); after the
+    Agent → nothing. Guarded by the run's own id and `cancellation_reason` (WF017).
   - **The order also cleans the VIRTUAL MEDIA** (found in the lab below): kubevirt-redfish
     copies Ironic's discovery ISO into a `<vm>-bootiso-<n>` PVC that NOTHING owns, and deletes
     it when the media is ejected — which metal3 does while it releases the host. So host first,
@@ -1458,10 +1501,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     BareMetalHost that never finishes deleting (all three are in the workflow tests only).
   - **Not built, reported**: a VM made by create-vm's own route has no install path; the pool
     draw refuses a multi-word site (`bat-yam`) where this branch, on the convention's parsers,
-    accepts one; destroying an installed VM later (the convention's §5, the Inventory
-    Controller) is delete-vm, on `main` since 2026-11-26, but nothing starts it yet — the KV
-    cluster and run id it needs are on the BareMetalHost's labels (above), which a removal that
-    already deleted the host can no longer read; redbull-platform's own `server-lifecycle-worker` chart is not synced
+    accepts one; a VM whose host was removed by hand, or before 2026-11-30, has no removal to
+    start delete-vm (start it by hand); redbull-platform's own `server-lifecycle-worker` chart is not synced
     and needs the three keys by hand. Not provable in tests: a VM booted by Ironic through
     kubevirt-redfish into an Agent — the first real run is that test.
 - **delete-vm (domain `vm-lifecycle`) deletes ONE VM by name from its KV cluster and COMPLETES ONLY
@@ -1476,11 +1517,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   three callers are UNCHANGED. The pieces that are decisions:
   - **Child only, NO ROUTE** (operator). It holds no MCE credential, so it cannot check that the
     VM's BareMetalHost is gone, and metal3 needs the VM's Redfish to release a host.
-    remove-server-from-mce stays the one public way to remove a VM. **THE INTEGRATION IS NOT BUILT**:
-    remove-server-from-mce starting it (right after metal3 lets the host go — operator), and
-    add-server-to-mce writing the BareMetalHost's `redbull.io/kv-cluster` / `redbull.io/created-by`
-    labels it would read, are a later change with open questions to DISCUSS with the operator
-    first (the plan's "Later" section). Until then only tests and the Temporal CLI start it.
+    remove-server-from-mce is the one public way to remove a VM: since 2026-11-30 it checks the VM
+    with this workflow's own inspection, then starts it as its child the moment metal3 let the
+    host go (its bullet above). A person may still start it with the Temporal CLI.
   - **Input**: `kv_cluster`, `namespace`, `vm_name`, `mce_cluster` required; `created_by`, `mac`,
     `why` optional. **By NAME, guarded by the VM's own labels**: the VM must carry
     `redbull.io/created-by` (a hand-made VM is NEVER deleted) and `redbull.io/mce` equal to the
@@ -1491,17 +1530,17 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **The VM also carries `redbull.io/kv-cluster: <day1 file name>` since this change**
     (`vm_spec.KV_CLUSTER_LABEL`; the naming convention's §4 since its PR #2, 2026-11-26). Written by
     the cluster's worker; no patch — only a limb's body changed, every create-vm golden replays.
-  - **Three activities on the cluster's own worker**: `inspect_vm_for_deletion` (observe-only; the
-    ONLY call with a schedule-to-start limit, 5 min: nothing is written yet) →
+  - **Three activities on the cluster's own worker**: `inspect_vm_for_deletion` (observe-only; with
+    a 5-min schedule-to-start limit until 2026-11-30, none since — below) →
     `delete_vm_and_volumes` (re-read, re-checked; VM → its DataVolumes → each claim's CDI
     VolumeImportSource → the claim; the import source goes BEFORE its claim because its name is
     only on the claim) → `await_vm_gone` (ONE heartbeating activity, 8 s polls, 15 min, `done` /
     `left` / `deadline`). Phases `inspecting`, `deleting`, `awaiting-release`, `completed` /
-    `failed`. Permanent, from the classes: `KvClusterAccessError`, `KvClusterMismatchError`,
-    `VmIdentityConflictError`, `VmRequestRejectedError`. No new limb-raised exception. Nothing found
-    anywhere is a COMPLETED run, `found: false`. That schedule-to-start timeout is answered by the
-    workflow as `KvClusterWorkerAbsentError` (WORKFLOW-RAISED, naming the queue, "nothing was
-    deleted") instead of Temporal's bare "activity ScheduleToStart timeout" (the lab, below).
+    `failed`. Permanent, from the classes: `KvClusterMismatchError`, `VmIdentityConflictError`,
+    `VmRequestRejectedError` (`KvClusterAccessError` too until 2026-11-30). No new limb-raised
+    exception. Nothing found anywhere is a COMPLETED run, `found: false`. A recorded run's
+    schedule-to-start timeout is answered as `KvClusterWorkerAbsentError` (WORKFLOW-RAISED, naming
+    the queue) instead of Temporal's bare "activity ScheduleToStart timeout" (the lab, below).
   - **"Not stale in the array" = the PersistentVolume object is gone** — deployment-agnostic (§3):
     no ceph or Trident call, no driver CRD. An ASSUMPTION about CSI provisioners (a `Delete` PV is
     removed only once the driver deleted the volume), checked on ceph in the lab below and NOT YET
@@ -1553,17 +1592,31 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `cdi.kubevirt.io` volumeimportsources `delete`. Still no pod, VM-patch or power verb, and no
     delete of a PV or a snapshot. **Deploy order: the chart on every KV cluster → the brain → the
     vm-lifecycle image**: an old image answers "not registered" (the run waits); a new image on an
-    old ClusterRole answers 403, permanent.
-  - **PARKED for the integration's discussion, so NOT built** (operator, 2026-11-26): "wait, do not
-    fail" — no schedule-to-start anywhere and a 403 RETRIED on purpose, because delete-vm's only
-    caller will have deleted the host and a failed run loses the one record of where the VM is.
-    Adopting it changes activity options only.
+    old ClusterRole answers 403 — retried since 2026-11-30, so the run waits too, but every VM
+    removal on that cluster stalls until the chart is synced.
+  - **IT NEVER GIVES UP ON ITS CLUSTER** (operator, 2026-11-30: "wait forever"; parked 2026-11-26
+    as "wait, do not fail"): its caller has deleted the host, whose labels were the one record of
+    where the VM is. No schedule-to-start anywhere; a 403 RETRIED; and while the VM, a DataVolume
+    or a claim stands after a round, ANOTHER round of `await_vm_gone`, 60 min of watching each
+    (`_LATER_ROUND_MINUTES`), `progress.remaining` naming finalizers and pods, `progress.rounds`
+    counting them — gated `delete-vm-waits-forever`, asked lazily at that point, so every golden
+    replays (`claim-held-at-the-deadline` and `no-worker-on-the-cluster` stay as recorded runs;
+    `claim-held-then-let-go` and `worker-away-then-back` are the new shape). Six history events an
+    hour: about a year before history's limit, no continue-as-new. A PersistentVolume ALONE is not
+    waited on past the first round — its driver's to finish, and a snapshot may keep it for good on
+    some drivers — so it ends in `VmVolumesLeftInStorageError` as before. `VmDeletionTimeoutError`
+    and `KvClusterWorkerAbsentError` are raised only by recorded runs now. The lead's, to confirm:
+    the 60-min later rounds with no continue-as-new, and the lone PersistentVolume not waited on.
   - **Tested on the fleet** (`tests/kv_fleet.py` now has real claim, PersistentVolume and snapshot
     stores: a VM's delete takes its DataVolumes, a DataVolume its claim, a claim — once no pod
     mounts it — its volume, removed after a settable number of reads or left `Released` under
     `Retain`): `tests/test_vm_volumes.py`, `tests/test_vm_lifecycle_delete_limb.py`,
     `tests/test_delete_vm_workflow.py`, goldens `tests/histories/delete_vm/` on the production
-    constants.
+    constants; the removal's side in `tests/test_remove_server_from_mce_vm_workflow.py` (a stand-in
+    child, and `TestWithTheRealDeleteVm`: the real removal, the real delete-vm and the real limb on
+    the fake fleet, the MCE mocked) and goldens `tests/histories/remove_server_from_mce/vm-*.json`.
+    NOT proven: the integration on a real cluster, and a cancelled add-server-to-mce → the real
+    removal → the real delete-vm end to end (each link is tested; the chain is not).
   - **THE 2026-11-26 LAB (cluster-qcl8n) ran delete-vm alone, as its parent will start it**: the
     branch's brain and the KV cluster's worker run locally on their own Temporal dev server, the
     worker acting as the CHART's ServiceAccount (its rendered ClusterRole, a token kubeconfig — so a
@@ -1954,8 +2007,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   answering, the cluster becomes a row of the table instead of holding its zone's lock), the
   create on one cluster (to its own 90-s deadline) and the check of a cluster that failed it
   (1 min; either way the run moves on to the next cluster, §4), and the cancel rollback's delete
-  (10 min, then the run still ends CANCELED and says where the VM is) — and the same delete in
-  add-server-to-mce's own cancel rollback of a VM it had made (10 min, §4).
+  (10 min, then the run still ends CANCELED and says where the VM is). (add-server-to-mce's own
+  cancel rollback of a VM it had made carried the same 10-min bound until 2026-11-30; it waits for
+  its KV cluster now, the operator's "wait forever", §4.)
 - **Name an error type ONCE — build the non-retryable list from the CLASSES.** Temporal matches
   `non_retryable_error_types` against the error's type NAME, so a string literal with a typo in it
   reads as "retryable" and there is nothing to notice. add-server-to-mce keeps a
@@ -2055,7 +2109,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   parent_close_policy=ParentClosePolicy.ABANDON)`, `WorkflowAlreadyStartedError` mapped to a named
   WORKFLOW-RAISED `<Child>AlreadyRunningError`, `ChildWorkflowError` to `<Child>FailedError` carrying
   the child's own type and message (unwrapping an `ActivityError` behind it) — provision-cluster
-  → allocate-segment, add-server-to-mce's cancel rollback → remove-server-from-mce, and
+  → allocate-segment, add-server-to-mce's cancel rollback → remove-server-from-mce,
+  remove-server-from-mce → delete-vm for a VM's host (2026-11-30; awaited through `workflow.wait`
+  so the removal's cancel never reaches it, the next bullet's shape), and
   uninstall-server-from-hc → remove-server-from-mce for runs recorded before 2026-11-19
   (a new uninstall starts no child, §4). ABANDON either way: a child
   verifies by read-back and must never be cut off between the mutation and the verify; its id is

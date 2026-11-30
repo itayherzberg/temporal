@@ -577,12 +577,11 @@ _ROLLBACK_KEEPS_FINALIZER_PATCH = "add-server-rollback-keeps-finalizer"
 # marker for it. A run recorded before, on such an InfraEnv, draws from
 # server-scan as it did (and fails there: a VM has one NIC).
 _CREATES_VM_PATCH = "add-server-creates-vm"
-# Deleting the run's VM on its KV cluster: one attempt's budget, and how long
-# the CANCEL rollback keeps trying before it says where the VM is — create-vm's
-# own two numbers, for the same activity. A FAILED run's delete has no bound: an
-# outage of the KV cluster is out-waited, visibly, in phase `deleting-vm`.
+# Deleting the run's VM on its KV cluster: one attempt's budget. No bound on the
+# whole, a FAILED run's or a CANCELLED one's (the operator, 2026-11-30, "wait
+# forever"; the cancel rollback gave up after 10 min until then): an outage of
+# the KV cluster is out-waited, visibly, in phase `deleting-vm`.
 _VM_DELETE_TIMEOUT = timedelta(seconds=90)
-_VM_CANCEL_DELETE_DEADLINE = timedelta(minutes=10)
 # The VM's label that says which create-vm run made it: what finds it, by hand too.
 _VM_RUN_LABEL = CREATED_BY_LABEL
 # The allocation live-checks each candidate it locks, one at a time, against
@@ -2387,14 +2386,15 @@ class AddServerToMceWorkflow:
         workflow.logger.warning("Rollback of %s (%s): %s", name, why, vm.rollback)
         return vm.rollback
 
-    async def _delete_vm(self, vm: _VmInstall, *, namespace: str, bounded: bool = False) -> str:
+    async def _delete_vm(self, vm: _VmInstall, *, namespace: str) -> str:
         """Delete the run's VM on its KV cluster, by its run-id label; what happened, in words.
 
         On the KV cluster's own queue (its worker is the only thing that can),
         with no schedule-to-start limit: a worker pod away must not strand the
-        VM. A FAILED run's delete is retried without bound — the run sits in
-        `deleting-vm` until that cluster answers; a CANCELLED run's is bounded
-        (`bounded`), then says where the VM is. Never raises.
+        VM. Retried without bound, a failed run's and a cancelled run's alike —
+        the run sits in `deleting-vm` until that cluster answers. Only a
+        permanent refusal (another VM's identity, another cluster's worker) is
+        returned in words, with where the VM is. Never raises.
         """
         created = cast(CreateVmResult, vm.created)
         kv_queue = vm_lifecycle_activity_queue(created.kv_cluster)
@@ -2406,25 +2406,14 @@ class AddServerToMceWorkflow:
             mac=created.mac,
         )
         try:
-            if bounded:
-                deleted: VmDeleted = await workflow.execute_activity(
-                    delete_vm_on_cluster,
-                    request,
-                    task_queue=kv_queue,
-                    start_to_close_timeout=_VM_DELETE_TIMEOUT,
-                    schedule_to_close_timeout=_VM_CANCEL_DELETE_DEADLINE,
-                    retry_policy=_RETRY_POLICY,
-                    cancellation_type=_ON_CANCEL,
-                )
-            else:
-                deleted = await workflow.execute_activity(
-                    delete_vm_on_cluster,
-                    request,
-                    task_queue=kv_queue,
-                    start_to_close_timeout=_VM_DELETE_TIMEOUT,
-                    retry_policy=_RETRY_POLICY,
-                    cancellation_type=_ON_CANCEL,
-                )
+            deleted: VmDeleted = await workflow.execute_activity(
+                delete_vm_on_cluster,
+                request,
+                task_queue=kv_queue,
+                start_to_close_timeout=_VM_DELETE_TIMEOUT,
+                retry_policy=_RETRY_POLICY,
+                cancellation_type=_ON_CANCEL,
+            )
         except ActivityError as err:
             if is_cancelled_exception(err):
                 raise
@@ -2514,6 +2503,13 @@ class AddServerToMceWorkflow:
                 f"{name} taken out of the MCE by {child_id}" if removal.found
                 else f"nothing of {name} was on the MCE"
             )
+            if "vm_removed" in removal.model_fields_set and removal.vm_removed:
+                # The removal deleted the VM itself (delete-vm, from the host's labels):
+                # not a second time here. A removal predating it never reports the key.
+                done = f"{on_mce}, and with it the VM {name} on KV cluster {created.kv_cluster}"
+                if removal.vm_storage_left:
+                    done += f" (left in the storage array: {removal.vm_storage_left})"
+                return done
             if vm.secret_sent:
                 # The Secret of a host whose BareMetalHost was never made is
                 # named by nothing the child reads: by its own name.
@@ -2532,7 +2528,7 @@ class AddServerToMceWorkflow:
                 except ActivityError as err:
                     on_mce += f" (its BMC Secret could not be deleted: {_activity_failure(err)})"
         self._phase = "deleting-vm"
-        return f"{on_mce}; " + await self._delete_vm(vm, namespace=install_input.namespace, bounded=True)
+        return f"{on_mce}; " + await self._delete_vm(vm, namespace=install_input.namespace)
 
     async def _roll_back_after_cancel(self, install_input: AddServerToMceInput) -> None:
         """Undo the candidate this cancelled run was installing (the operator, 2026-11-09).

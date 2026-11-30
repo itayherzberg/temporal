@@ -1466,8 +1466,11 @@ class KvClusterApiError(OrchestratorError):
 class KvClusterAccessError(OrchestratorError):
     """A KV cluster's API server refused its vm-lifecycle worker's ServiceAccount (403).
 
-    Deterministic, non-retryable: the chart's ClusterRole is missing a verb,
-    which a retry does not grant.
+    Deterministic: the chart's ClusterRole is missing a verb, which a retry
+    does not grant — create-vm lists it as non-retryable. delete-vm and
+    remove-server-from-mce's check of a VM RETRY it (2026-11-30): their caller
+    has deleted, or is about to delete, the host whose labels are the only
+    record of where the VM lives, so they wait for the chart to be synced.
     """
 
 
@@ -1592,6 +1595,10 @@ class KvClusterWorkerAbsentError(OrchestratorError):
     cluster's worker is not running, cannot reach Temporal, or is deployed
     under another `kvCluster` than the day1 file name. Names the queue.
     Nothing was read and nothing was deleted; run again once it polls.
+
+    Only a run recorded before 2026-11-30 can raise it: since then the
+    inspection has no schedule-to-start limit and waits for the worker, for as
+    long as it takes (the operator: "wait forever").
     """
 
 
@@ -1617,6 +1624,42 @@ class VmDeletionTimeoutError(OrchestratorError):
     shut down, a pod still mounting a claim, a finalizer nobody removes. Names
     each object left with its finalizers and the pods using it. A re-run
     resumes: it inspects again and waits for the same objects.
+
+    Only a run recorded before `delete-vm-waits-forever` (2026-11-30) can
+    raise it: since then the run keeps waiting for those objects, round after
+    round, and says in its progress what holds them.
+    """
+
+
+class DeleteVmAlreadyRunningError(OrchestratorError):
+    """WORKFLOW-RAISED. remove-server-from-mce's delete-vm child is already running under its id.
+
+    The id is `delete-vm-<kv cluster>_<vm name>`: one already running there was
+    started by hand, or by an earlier removal that was stopped while its child
+    went on. The removal still finishes its MCE half and then fails with this,
+    naming the id; that run deletes the VM by itself.
+    """
+
+
+class DeleteVmFailedError(OrchestratorError):
+    """WORKFLOW-RAISED. remove-server-from-mce's delete-vm child failed for a reason no wait fixes.
+
+    Raised at the END of the removal, after its MCE half (the Agent, the PXE
+    map, the final check) is done: the host is out of the MCE, the VM is not
+    deleted. Carries the child's own failure type and message, the KV cluster,
+    the VM and its run-id label, so a person can start delete-vm again with
+    them. A storage leftover (VmVolumesLeftInStorageError) is NOT this: the VM
+    is deleted then, and the removal completes listing the volumes.
+    """
+
+
+class VmHostLabelsIncompleteError(OrchestratorError):
+    """WORKFLOW-RAISED. A BareMetalHost carries one of the two labels that say where its VM lives, not both.
+
+    add-server-to-mce writes `redbull.io/kv-cluster` and `redbull.io/created-by`
+    together on a VM's BareMetalHost. One without the other cannot be followed
+    to its VM, and removing the host would lose the only record of it, so the
+    removal stops with NOTHING changed and names the label that is missing.
     """
 
 

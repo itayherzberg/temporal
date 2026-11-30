@@ -79,6 +79,7 @@ from activities.server_lifecycle.server_scan import fetch_available_servers
 # technology module, called with this limb's own DAY1_* settings.
 from activities.upgrade_gitops import day1_repo
 from shared.bmc_address import KUBEVIRT_BMC_VENDOR, k8s_resource_name, nmstate_config_names
+from shared.infraenv_names import CREATED_BY_LABEL, KV_CLUSTER_LABEL
 from shared.exceptions import (
     AgentBindingChangedError,
     AgentBoundToClusterError,
@@ -450,17 +451,21 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
         for agent in await _list_agents(ref.namespace)
         if agent_belongs_to_host(agent, bmh_name, macs)
     ]
+    # A VM's host says where its VM lives (add-server-to-mce labels it).
+    labels = ((bmh or {}).get("metadata") or {}).get("labels") or {}
     state = InventoryHostState(
         bmh_found=bmh is not None,
         nmstate_found=bool(nmstates),
         powered_on=((bmh or {}).get("status") or {}).get("poweredOn"),
         agents=agents,
         server_scan_macs=scan_macs,
-        # Always set explicitly — the workflow keys on its presence.
+        # Always set explicitly — the workflow keys on their presence.
         macs=macs,
+        vm_kv_cluster=labels.get(KV_CLUSTER_LABEL) or None,
+        vm_created_by=labels.get(CREATED_BY_LABEL) or None,
     )
     activity.logger.info(
-        "%s in %s: bmh=%s nmstate=%s poweredOn=%s agents=%s server-scan macs=%d",
+        "%s in %s: bmh=%s nmstate=%s poweredOn=%s agents=%s server-scan macs=%d vm=%s/%s",
         bmh_name,
         ref.namespace,
         state.bmh_found,
@@ -468,6 +473,8 @@ async def inspect_inventory_host(ref: BmhRef) -> InventoryHostState:
         state.powered_on,
         [(a.name, a.cluster_deployment) for a in agents],
         len(scan_macs),
+        state.vm_kv_cluster,
+        state.vm_created_by,
     )
     return state
 

@@ -816,8 +816,12 @@ spec:
           child is cancelled and removes its own VM. If it had just completed, its VM is known and this
           run deletes it.</li>
           <li><b>Cancelled after the VM exists</b>: as for a server, remove-server-from-mce takes the
-          host out of the MCE (after the 2 min settle), <em>then</em> the VM is deleted &mdash; bounded at
-          10 min, after which <code>progress.cancel_rollback</code> says where it is.</li>
+          host out of the MCE (after the 2 min settle). Once the host&rsquo;s BareMetalHost was written,
+          that removal deletes the VM itself, through <a href="/vm-lifecycle/delete-vm.html">delete-vm</a>,
+          and says so (<code>vm_removed</code>) &mdash; it is not deleted a second time. Otherwise (the cancel came
+          before the BareMetalHost, so the removal saw no label, or a removal from before 2026-11-30) this run
+          deletes it. Neither gives up on the KV cluster: a cancelled run waits for it as long as it is away
+          (until 2026-11-30 it gave up after 10 min).</li>
           <li><b>Cancelled after the Agent</b>: nothing is undone; the VM is installed and stays.</li>
           <li><b>Terminated</b>: terminate runs no code here, so the child&rsquo;s close policy does it
           &mdash; <code>REQUEST_CANCEL</code>, the one awaited child that is not abandoned. create-vm,
@@ -1119,7 +1123,7 @@ spec:
           <tr><td class="k">validating-infraenv</td><td class="muted">Reading the InfraEnv on the MCE: it must exist and, for a pool draw, its <code>agentLabels</code> name the servers to ask for</td><td class="muted">instant</td></tr>
           <tr><td class="k">checking-kubevirt-bmc</td><td class="muted"><a href="#kubevirt">A VM InfraEnv</a> only: asking this MCE&rsquo;s worker for the kubevirt-redfish host pattern and that its Redfish user is set, before any VM is made</td><td class="muted">instant</td></tr>
           <tr><td class="k">creating-vm</td><td class="muted">A VM InfraEnv only: create-vm, as this run&rsquo;s child, making ONE VM on a KV cluster of the zone (instead of every server-scan phase)</td><td class="muted">~30 s&ndash;1 min; up to ~45 min when the zone&rsquo;s lock is contended or clusters do not answer</td></tr>
-          <tr><td class="k">deleting-vm</td><td class="muted">A VM InfraEnv only: the run will not end with an Agent, its host is out of the MCE, and its VM is deleted on its KV cluster &mdash; no deadline on a failure, 10 min on a cancel</td><td class="muted">seconds</td></tr>
+          <tr><td class="k">deleting-vm</td><td class="muted">A VM InfraEnv only: the run will not end with an Agent, its host is out of the MCE, and its VM is deleted on its KV cluster &mdash; no deadline, on a failure or a cancel</td><td class="muted">seconds</td></tr>
           <tr><td class="k">acquiring-server</td><td class="muted">server-scan allocating ONE server: locked for this run, live-checked while locked</td><td class="muted">seconds to ~1 min (it reaches a vendor manager); ~22 min at its worst</td></tr>
           <tr><td class="k">selecting-server</td><td class="muted">Name, BMC, the two bond members picked, one BareMetalHost read; refused, the lock goes back and the run fails</td><td class="muted">seconds</td></tr>
           <tr><td class="k">reserving-server</td><td class="muted">Only a named server the allocation refused that the run takes anyway (its own leftover lock, <code>allow_unhealthy</code>): taking server-scan&rsquo;s install lock</td><td class="muted">instant</td></tr>

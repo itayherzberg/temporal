@@ -699,6 +699,14 @@ class InventoryHostState(BaseModel):
     # of a limb that predates it, which the workflow tells apart by
     # `model_fields_set` and falls back to `server_scan_macs` for (CLAUDE.md §5).
     macs: list[str] = Field(default_factory=list)
+    # Where the host's VM lives, from its BareMetalHost's labels (add-server-to-mce
+    # writes them on a VM's host): `redbull.io/kv-cluster` (the KV cluster's day1
+    # file name) and `redbull.io/created-by` (the create-vm run id the VM carries).
+    # None on a bare-metal host or when the BMH is gone. Always emitted by the
+    # limb; absent from a limb predating them, which the workflow tells apart by
+    # `model_fields_set` (CLAUDE.md §5).
+    vm_kv_cluster: str | None = None
+    vm_created_by: str | None = None
 
     @property
     def bound_agents(self) -> list[AgentBinding]:
@@ -789,6 +797,12 @@ class RemoveServerFromMceProgress(BaseModel):
 
     phase: str
     activity_queue: str | None = None
+    # A VM's host: where its VM lives and the delete-vm child removing it.
+    vm_kv_cluster: str | None = None
+    delete_vm_workflow_id: str | None = None
+    # What the run waits on when it waits long: a VM's BareMetalHost metal3 has not
+    # let go past the usual deadline (metal3's state and error).
+    waiting_on: str | None = None
 
 
 class RemoveServerFromMceResult(BaseModel):
@@ -819,6 +833,20 @@ class RemoveServerFromMceResult(BaseModel):
     # None/False on a found=false run and on runs recorded before the release.
     lock_released: bool = False
     lock_detail: str | None = None
+    # A VM's host (its BareMetalHost labelled with where its VM lives): the VM is
+    # deleted by the delete-vm child, right after metal3 let the host go.
+    # `vm_removed` is True once that VM is gone (deleted, or already absent) —
+    # ALWAYS emitted, False for a bare-metal host, so a caller tells an older
+    # removal that never deleted a VM by the key's absence (add-server-to-mce's
+    # cancel rollback deletes the VM itself then). `vm_storage_left` is
+    # delete-vm's own account of what stayed in the storage array (a Retain
+    # PersistentVolume, a snapshot, a volume the driver had not yet removed):
+    # the VM is deleted and the removal completes, naming them.
+    vm_removed: bool = False
+    vm_kv_cluster: str | None = None
+    vm_name: str | None = None
+    delete_vm_workflow_id: str | None = None
+    vm_storage_left: str | None = None
 
 
 class PublishInfraEnvToPxeServerInput(BaseModel):
