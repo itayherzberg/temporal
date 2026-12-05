@@ -231,7 +231,7 @@ class _Harness:
         self, mocks, *, mce_queue: str = MCE_QUEUE, child: bool = True, kv_worker: bool = True,
         real_time: bool = False, replay_every_task: bool = True,
     ) -> None:
-        self._calls, self._segment_acts, self._server_acts, self._kv_acts = mocks
+        _, self._segment_acts, self._server_acts, self._kv_acts = mocks
         self._mce_queue = mce_queue
         self._child = child
         self._kv_worker = kv_worker

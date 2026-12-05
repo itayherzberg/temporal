@@ -2594,6 +2594,35 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   the reusable workflow's: an image job checks out the branch's head when it STARTS (`ref:
   github.ref_name`), not the run's commit, so an image can hold a commit pushed after its run
   began; that commit is listed by the next run, which builds it again.
+- **Unused code fails CI's `test` job** (2026-12-05), in three gates that run before the suite:
+  `ruff check .` (F401 and F841 only, unused imports and locals: the repo runs no style
+  linter), `vulture` (unused functions, classes, methods, attributes and variables, at its
+  default 60% confidence) and `python scripts/check_image_dependencies.py`, deptry once PER
+  IMAGE: each image's `requirements.txt` against exactly the files `image_changes.py` says it
+  loads, copied into a scratch tree. So an image importing a module its requirements lack
+  fails here, where the suite cannot see it (it runs with every limb's packages), and so
+  does a package nothing the image loads imports. Each tool is pinned exactly in
+  `requirements-dev.txt` (a new version can find new things with no change here) and
+  configured in `pyproject.toml`, which holds nothing else (no `[project]`, so the repo is
+  still no package) and which no image copies: these files and the script rebuild nothing.
+  **A finding is deleted**, with whatever only it used. What a framework or another project
+  reaches without a call this repo makes is named in `pyproject.toml` with its reason, and
+  narrowly: vulture's decorators (FastAPI routes and middleware, pydantic validators and
+  serializers, Temporal signal, query and update handlers and update validators, pytest
+  fixtures) and names (fields of the models that cross a boundary, read by serialization and
+  by Wingman, herzi, the UI pages or the upgrade agent service; attributes a library reads);
+  deptry's `uvicorn` (the brain's chart runs it as a command) and kubernetes bringing PyYAML
+  and urllib3 (`activities/cluster_upgrade/requirements.txt`). Never a folder excluded, never
+  a lower confidence. A NEW boundary field that only a reader outside this repo reads (set by
+  keyword, never read by attribute here) fails vulture until its name joins that list. Two
+  entries are marked unconfirmed, for the owner to decide: `_VmInstall.nmstate_sent`
+  (written before its create, read by nothing) and `_roll_nodepool`'s unused
+  `context = self._ctx` (the property asserts that planning ran; F841 is off for that one
+  file, since its fix rebuilds the brain). Three are left for the next change to their file,
+  so that adding the gates rebuilt no image: `_Found` (git_provider.py) and
+  `PROVIDER_RELEASE_STATES` (hosted_resources.py) are dead and listed by name, and
+  `shared/settings/vm_lifecycle.py` is excluded from vulture, which cannot parse a comment
+  line there that begins `# type:`; rewrap it, delete the two, and drop their entries.
 - Assumed already running: a Temporal server and the Segments Manager (via OpenShift routes or
   localhost — no port assumptions in code).
 - Trigger via the unified API: `uvicorn workflow_domains.api:app --port 8080`, Swagger at `/docs`.
