@@ -139,7 +139,11 @@ publishes a GitHub Release of this repo, `release-<date>-<short sha>`
 (`scripts/release_notes.py`): every image rebuilt since the previous release, with its new
 version, the one it replaces, its digest and the commits that changed it, and every image
 that was not, at the version it stays at. The first release is a baseline: every image at
-its current version. A branch run shows the same page as its run summary.
+its current version. A branch run shows the same page as its run summary. Before the
+suite, the `test` job fails on unused code: ruff (unused imports and locals), vulture
+(unused functions, classes, methods, attributes) and deptry once per image
+(`scripts/check_image_dependencies.py`: each image's `requirements.txt` against the files
+it loads), configured in `pyproject.toml` and pinned in `requirements-dev.txt`.
 
 Worker-file naming convention: the workflow (brain) worker is
 `workflow_domains/main_worker_init.py`; each activity domain's worker is
@@ -1315,6 +1319,8 @@ Run the checks yourself at any time; the checker needs only a system `python3`:
 python3 scripts/check_conventions.py                       # whole repo, cross-file rules too
 python3 scripts/check_conventions.py --file path/to/x.py   # one file, what the hook sees
 .venv/bin/python -m pytest -q                              # the suite, conventions included
+.venv/bin/ruff check . && .venv/bin/vulture                # unused code (pyproject.toml)
+.venv/bin/python scripts/check_image_dependencies.py       # deptry, once per image
 ```
 
 Personal settings go in `.claude/settings.local.json` (gitignored); `.claude/settings.json`

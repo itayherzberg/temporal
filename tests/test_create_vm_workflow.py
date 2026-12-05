@@ -25,7 +25,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from activities.vm_lifecycle import vm_operations, vm_spec
-from activities.vm_lifecycle.kubevirt_api import MacRefused, NameTaken
+from activities.vm_lifecycle.kubevirt_api import NameTaken
 from shared.consts import CREATE_VM_WORKFLOW_QUEUE, vm_lifecycle_activity_queue
 from shared.exceptions import (
     Day1QueryInvalidError,
@@ -37,8 +37,6 @@ from shared.exceptions import (
     NoKvClusterFitsError,
     ValuesRepoGitError,
     VmDisappearedError,
-    VmLeaseExpiredError,
-    VmNamespaceNotFoundError,
     VmRequestRejectedError,
     VmRootDiskNotBoundError,
 )
@@ -890,7 +888,7 @@ class TestAClusterThatFailsTheCreate:
         unreachable_until = {}
 
         async def created_then_lost(namespace, body):
-            created = await original_create(namespace, body)
+            await original_create(namespace, body)
             unreachable_until.setdefault("at", fleet.now() + timedelta(seconds=100))
             raise KvClusterApiError("this cluster's API could not be reached while creating: read timed out")
 

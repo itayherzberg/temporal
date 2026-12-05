@@ -1311,7 +1311,6 @@ def check_delivery(report: _Report) -> None:
         report.error(brain_docker, 1, "DL001", "brain Dockerfile CMD must run `workflow_domains.main_worker_init` (§1)")
 
     for domain in _activity_domains():
-        kebab = _kebab(domain)
         dockerfile = REPO_ROOT / ACTIVITIES_DIR / domain / "Dockerfile"
         if not dockerfile.exists():
             report.error(dockerfile, 1, "DL001", f"activities/{domain}/ has no Dockerfile — each limb is its own image (§1)")
@@ -1471,15 +1470,14 @@ def _check_charts(report: _Report) -> None:
         if not limb_classes:
             report.warning(marker, 1, "DL005", f"no `{class_name}` under shared/settings/ — the {domain} limb's required keys cannot be checked against its chart (§8)")
         for node in limb_classes:
-            if True:
-                for item in node.body:
-                    # Only REQUIRED keys (no default): a field with a default runs
-                    # without the chart rendering it (IDRAC_USERNAME is "root").
-                    if (isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-                            and item.target.id != "model_config" and item.value is None):
-                        key = item.target.id.upper()
-                        if key not in GLOBAL_CONFIGMAP_KEYS and key not in rendered:
-                            report.warning(marker, 1, "DL005", f"`{key}` is a REQUIRED {class_name} field but no `{kebab}-worker` chart renders it — the worker crash-loops; the chart ships the key BEFORE the image that requires it (§8)")
+            for item in node.body:
+                # Only REQUIRED keys (no default): a field with a default runs
+                # without the chart rendering it (IDRAC_USERNAME is "root").
+                if (isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+                        and item.target.id != "model_config" and item.value is None):
+                    key = item.target.id.upper()
+                    if key not in GLOBAL_CONFIGMAP_KEYS and key not in rendered:
+                        report.warning(marker, 1, "DL005", f"`{key}` is a REQUIRED {class_name} field but no `{kebab}-worker` chart renders it — the worker crash-loops; the chart ships the key BEFORE the image that requires it (§8)")
 
 
 def run_full(root: Path | None = None) -> list[Violation]:
