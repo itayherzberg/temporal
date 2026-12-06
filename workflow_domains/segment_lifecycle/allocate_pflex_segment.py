@@ -12,9 +12,9 @@ the array csi.yaml points at (the Segments Manager's storage arrays) and writes
 starts it from a feature branch and reads the result.
 
 The csi path is parsed ONCE at the API edge (shared/day2_paths.py) and the run
-carries its parts. A cluster is known to the Segments Manager by its day2
-folder name WITHOUT `ocp4-`, hosted cluster and MCE alike — for its layer 3
-segment and for its attachment to the array.
+carries its parts. The cluster's layer 3 segment is looked up as `ocp4-` + its
+day2 folder name without the prefix (the Segments Manager records it so); its
+attachment to the array uses the name without `ocp4-`. Hosted cluster and MCE alike.
 
 Shape of the run. Whatever can refuse it without the allocation comes first:
 
@@ -72,7 +72,7 @@ from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE, SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
-    from shared.day2_paths import POWERFLEX_VENDOR, REDBULL_SIG
+    from shared.day2_paths import CLUSTER_PREFIX, POWERFLEX_VENDOR, REDBULL_SIG
     from shared.exceptions import (
         AllocationNotConfirmed,
         AmbiguousAllocationError,
@@ -208,8 +208,11 @@ class AllocatePflexSegmentWorkflow:
             retry_policy=_RETRY_POLICY,
         )
 
-        # Step 3 — the cluster's layer 3 segment, the Segments Manager's.
+        # Step 3 — the cluster's layer 3 segment, the Segments Manager's. It is
+        # recorded WITH `ocp4-` (as provision-cluster allocates an HC segment),
+        # so it is looked up in that spelling only.
         self._phase = "resolving-cluster-segment"
+        layer3_name = f"{CLUSTER_PREFIX}{cluster}"
         segment_type = layer2_values.segment_type_of(request.kind)
         if segment_type is None:
             # Unreachable through the router, and the limb refused such a kind
@@ -220,15 +223,15 @@ class AllocatePflexSegmentWorkflow:
             )
         layer3 = await workflow.execute_activity(
             find_cluster_allocation,
-            ClusterAllocationLookupRequest(cluster=cluster, type=segment_type),
+            ClusterAllocationLookupRequest(cluster=layer3_name, type=segment_type),
             task_queue=SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
             start_to_close_timeout=_SEGMENTS_MANAGER_TIMEOUT,
             retry_policy=_RETRY_POLICY,
         )
         if not layer3.found or layer3.entry is None:
             raise ApplicationError(
-                f"The Segments Manager holds no {segment_type.value} segment for cluster {cluster!r} "
-                f"(the day2 folder name without `ocp4-`): its layer 3 segment is nncp-pf's cluster_seg, so it "
+                f"The Segments Manager holds no {segment_type.value} segment for cluster {layer3_name!r} "
+                "(looked up WITH the `ocp4-` prefix): its layer 3 segment is nncp-pf's cluster_seg, so it "
                 "must be allocated under that name first. Nothing was allocated or written",
                 type=ClusterSegmentNotFoundError.__name__,
             )

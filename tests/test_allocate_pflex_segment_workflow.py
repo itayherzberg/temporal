@@ -287,8 +287,10 @@ class TestTheWholeRun:
         location = {"site": SITE, "env": "prod", "kind": "hosted", "mce": MCE_FOLDER, "cluster_folder": CLUSTER_FOLDER}
         assert calls["read_csi_folder"] == [CsiFolderRequest(**location, branch=BRANCH)]
         assert calls["inspect_nncp_target"] == [NncpTargetRequest(**location)]
-        # The Segments Manager's name: the folder WITHOUT ocp4-, as an HC segment.
-        assert calls["find_cluster_allocation"] == [ClusterAllocationLookupRequest(cluster=CLUSTER, type=SegmentType.HC)]
+        # The layer 3 segment is looked up WITH ocp4-, as an HC segment; the array without it.
+        assert calls["find_cluster_allocation"] == [
+            ClusterAllocationLookupRequest(cluster=f"ocp4-{CLUSTER}", type=SegmentType.HC)
+        ]
         assert calls["get_layer2_array"] == [STORAGE]
         assert calls["allocate_layer2_segments"] == [
             Layer2AllocationRequest(cluster=CLUSTER, site=SITE, vendor="PowerFlex", storage_name=STORAGE)
@@ -300,8 +302,10 @@ class TestTheWholeRun:
 
     async def test_an_mces_own_csi_folder(self):
         calls, result, _ = await _run(MCE_INPUT)
-        # The MCE is looked up by ITS folder name without ocp4-, as an MCE segment.
-        assert calls["find_cluster_allocation"] == [ClusterAllocationLookupRequest(cluster=MCE_CLUSTER, type=SegmentType.MCE)]
+        # The MCE's layer 3 segment is looked up by ITS folder name, with ocp4-, as an MCE segment.
+        assert calls["find_cluster_allocation"] == [
+            ClusterAllocationLookupRequest(cluster=f"ocp4-{MCE_CLUSTER}", type=SegmentType.MCE)
+        ]
         assert calls["allocate_layer2_segments"][0].cluster == MCE_CLUSTER
         assert calls["read_csi_folder"][0].cluster_folder is None and calls["read_csi_folder"][0].kind == "mce"
         assert (result.cluster, result.kind, result.mce) == (MCE_CLUSTER, "mce", MCE_FOLDER)
@@ -400,15 +404,16 @@ class TestWhatRefusesTheRunDoesSoBeforeTheAllocation:
         calls, _ = await _fails(errors={"inspect_nncp_target": NncpClusterFolderMissingError("no folder")})
         assert _after(calls) == ["read_csi_folder", "inspect_nncp_target"]
 
-    async def test_no_layer3_segment_under_the_name_without_ocp4(self):
+    async def test_no_layer3_segment_under_the_name_with_ocp4(self):
         calls, failure = await _fails(layer3=None)
         assert failure.type == "ClusterSegmentNotFoundError"
-        assert "no HC segment for cluster 'prod-herzi-site1'" in failure.message and "without `ocp4-`" in failure.message
+        assert "no HC segment for cluster 'ocp4-prod-herzi-site1'" in failure.message
+        assert "WITH the `ocp4-` prefix" in failure.message
         assert _after(calls) == ["read_csi_folder", "inspect_nncp_target", "find_cluster_allocation"]
 
     async def test_an_mce_without_its_mce_segment(self):
         _, failure = await _fails(MCE_INPUT, layer3=None)
-        assert failure.type == "ClusterSegmentNotFoundError" and "no MCE segment for cluster 'prod-mce-site1-a'" in failure.message
+        assert failure.type == "ClusterSegmentNotFoundError" and "no MCE segment for cluster 'ocp4-prod-mce-site1-a'" in failure.message
 
     @pytest.mark.parametrize(
         ("entry", "why"),

@@ -1994,15 +1994,13 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **Constants, never inputs**: the sigs (`block` read, `redbull` written), the operator folders
     (`csi`, `nncp-pf`), the vendor. The API has no auth (§9) and the run ends in a push to a
     default branch, so nothing a caller sends chooses a repo, a folder or an array's vendor.
-  - **A cluster is known to the Segments Manager by its day2 folder name WITHOUT `ocp4-`**, hosted
-    cluster and MCE alike (the operator: "Without ocp4- only"), for its layer 3 segment and its
-    array attachment both; only that spelling is looked up. KNOWN MISMATCH, reported and NOT
-    fixed here: provision-cluster allocates a hosted cluster's `HC` segment WITH `ocp4-` (its
-    route canonicalises to the day1 file stem), and the server-lifecycle workflows look up an
-    MCE's `INVENTORY` segment WITH it — so a cluster provision-cluster made fails this run at
-    `resolving-cluster-segment` (`ClusterSegmentNotFoundError`, which says the name was looked up
-    without the prefix) until its name in the Segments Manager is corrected. Do not "fix" it by
-    looking up both spellings: one cluster under two names is what the decision rules out.
+  - **The layer 3 segment is looked up WITH `ocp4-`; the array attachment WITHOUT it**, hosted
+    cluster and MCE alike. The run carries the day2 folder name without `ocp4-` (the workflow id,
+    the layer 2 calls); step 3 alone (`resolving-cluster-segment`) prefixes it, because the
+    Segments Manager records layer 3 segments that way (provision-cluster allocates `HC` with the
+    day1 file stem). Changed 2026-12-06 (the operator), after the first air-gap run failed there
+    with `ClusterSegmentNotFoundError` — it had been "Without ocp4- only" for both. Only an
+    activity's input changed, so no `workflow.patched()`. Never look up both spellings.
   - **`cluster_seg` comes from the Segments Manager**, not from day1 (the day2 chain has no
     `chartParameters`, and day1 holds no network for an MCE): the cluster's layer 3 allocation of
     its kind's type, through the existing `find_cluster_allocation`, which must be a /24 at the

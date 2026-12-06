@@ -95,7 +95,7 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
         mocks={"errors": {"inspect_nncp_target": NncpClusterFolderMissingError("no such folder")}},
         fails_with=NncpClusterFolderMissingError.__name__,
     ),
-    # No layer 3 segment under the name without ocp4-.
+    # No layer 3 segment under the name with ocp4-.
     "no-layer3-segment": lambda: Scenario(mocks={"layer3": None}, fails_with="ClusterSegmentNotFoundError"),
     # The array is another site's.
     "array-mismatch": lambda: Scenario(

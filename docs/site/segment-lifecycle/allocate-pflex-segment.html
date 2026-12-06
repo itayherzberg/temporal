@@ -127,9 +127,9 @@
           <div class="calls">
             <div class="call sm"><span class="verb">GET</span><span class="path">/api/segments?status=Allocated&amp;type=… <em>· public GET · matched on the exact cluster name</em></span></div>
           </div>
-          <p class="note"><b>The name looked up is the day2 folder's name without <code>ocp4-</code></b>, for a hosted
-          cluster and an MCE alike (<code>ocp4-prod-herzi-site1</code> → <code>prod-herzi-site1</code>). A cluster
-          the Segments Manager holds under its name <em>with</em> the prefix is not found.</p>
+          <p class="note"><b>The layer 3 segment is looked up WITH <code>ocp4-</code></b>, for a hosted cluster and an
+          MCE alike (<code>ocp4-prod-herzi-site1</code>), as the Segments Manager records it; only that spelling.
+          The array attachment uses the name without it (<code>prod-herzi-site1</code>).</p>
         </div>
       </div>
 
