@@ -44,6 +44,9 @@ ignore_names = [
     "lifecycle_state_at_start", "max_model_calls", "max_tier1_actions", "max_tool_calls",
     "ome_device_id", "percent_complete", "power_state", "profile_id", "profile_state",
     "site_id", "steps_completed", "sub_phase", "values_branch",
+    # allocate-pflex-segment's result, read by the block tenant's CI pipeline (which checks
+    # a run by its result): the cluster's layer 3 CIDR, and the csi branch and commit read.
+    "cluster_segment", "csi_branch", "csi_revision",
     # Set for a library that reads them: kubernetes' Configuration (api_key, retries),
     # temporalio's ActivityEnvironment (on_heartbeat), uvicorn's Server (should_exit),
     # pytest (pytestmark); rpc_timeout is the SDK's keyword a fake handle accepts.

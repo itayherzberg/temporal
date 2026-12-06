@@ -122,7 +122,8 @@ GIT_CLIENT_MODULE = ("activities", "git_repo.py")
 # works through the Clone it yields (CLAUDE.md §5), so none is called from outside.
 GIT_REPO_LOW_LEVEL = {"exec_git", "run_git", "clone", "commit_and_push", "run_command"}
 # The WRITER's clones: one per attempt, so its block must reach a push. A read
-# takes `git_repo.snapshot` / `day1_repo.main_snapshot` instead (§5).
+# takes `git_repo.snapshot` / `day1_repo.main_snapshot` instead, or, for a
+# short-lived branch, `git_repo.read_once`, whose tree has no push (§5).
 GIT_WRITER_CLONES = {"fresh_clone", "fresh_main"}
 GIT_PUSH = "commit_and_push"
 # The one module that writes day1's layout down (§5): everything else asks its
@@ -900,7 +901,8 @@ def check_git_client(path: Path, tree: ast.Module, report: _Report) -> None:
     functions — so the token scrubbing, the timeouts and the one-clean-clone-per-
     attempt rule hold for every limb. A `fresh_clone` / `fresh_main` block is a
     WRITER's: it must reach `commit_and_push`, so a new read can only be written
-    with `snapshot` / `main_snapshot`, which clones only when the remote moved."""
+    with `snapshot` / `main_snapshot`, which clones only when the remote moved,
+    or — a short-lived branch, read once — `read_once`, whose tree cannot push."""
     parts = _relparts(path) or tuple(path.parts[-2:])
     if tuple(parts[-2:]) == GIT_CLIENT_MODULE:
         return
@@ -952,7 +954,8 @@ def check_git_client(path: Path, tree: ast.Module, report: _Report) -> None:
                 path, node.lineno, "AC008",
                 f"`{opened[0]}(...)` block that never reaches `{GIT_PUSH}` — a fresh clone per attempt is "
                 "the WRITER's; a READ takes `git_repo.snapshot(...)` (day1 main: `day1_repo.main_snapshot`), "
-                "which asks the remote for its head every time and clones only when it moved (§5)",
+                "which asks the remote for its head every time and clones only when it moved — or, for a "
+                "short-lived branch read once, `git_repo.read_once(...)` (§5)",
             )
 
 

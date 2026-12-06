@@ -24,6 +24,7 @@ from temporalio.worker import Worker
 
 from shared.consts import (
     ADD_SERVER_TO_MCE_WORKFLOW_QUEUE,
+    ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
     CREATE_VM_WORKFLOW_QUEUE,
     DELETE_STRAY_VM_WORKFLOW_QUEUE,
@@ -57,6 +58,9 @@ from workflow_domains.cluster_upgrade.upgrade_control_plane import (
     UpgradeControlPlaneWorkflow,
 )
 from workflow_domains.cluster_upgrade.upgrade_targets import UpgradeTargetsWorkflow
+from workflow_domains.segment_lifecycle.allocate_pflex_segment import (
+    AllocatePflexSegmentWorkflow,
+)
 from workflow_domains.segment_lifecycle.allocate_segment import (
     AllocateSegmentWorkflow,
 )
@@ -101,6 +105,7 @@ _settings = TemporalSettings()
 # the order is only the order the Workers start in.
 _WORKER_SPECS: list[tuple[str, list[type]]] = [
     (ADD_SERVER_TO_MCE_WORKFLOW_QUEUE, [AddServerToMceWorkflow]),
+    (ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE, [AllocatePflexSegmentWorkflow]),
     (ALLOCATE_SEGMENT_WORKFLOW_QUEUE, [AllocateSegmentWorkflow]),
     (CREATE_VM_WORKFLOW_QUEUE, [CreateVmWorkflow]),
     (DELETE_STRAY_VM_WORKFLOW_QUEUE, [DeleteStrayVmWorkflow]),

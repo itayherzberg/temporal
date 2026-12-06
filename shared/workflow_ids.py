@@ -240,6 +240,19 @@ def release_segment_workflow_id(segment_type: SegmentType, cluster: str) -> str:
     return f"release-segment-{segment_type.value}-{cluster}"
 
 
+def allocate_pflex_segment_workflow_id(cluster: str) -> str:
+    """`allocate-pflex-segment-<cluster>`: one run per cluster.
+
+    `cluster` is the name the Segments Manager knows the cluster by (the day2
+    folder name without `ocp4-`: `allocate-pflex-segment-prod-herzi-site1`).
+    No storage array and no vendor in the id: the Segments Manager allows a
+    cluster ONE PowerFlex array, the workflow's name carries the vendor, and
+    two requests naming two arrays for one cluster must meet on one id (the
+    second is a 409 while the first runs) rather than race to attach it.
+    """
+    return f"allocate-pflex-segment-{cluster}"
+
+
 def upgrade_cluster_workflow_id(cluster: str) -> str:
     """`upgrade-cluster-<cluster>`: one upgrade per HostedCluster at a time.
 

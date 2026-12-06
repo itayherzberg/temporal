@@ -19,7 +19,7 @@ import pytest
 from temporalio.testing import ActivityEnvironment
 
 from activities.cluster_lifecycle import activities as limb
-from activities.cluster_lifecycle import day1_clusters, day1_writer, day2_sigs, git_provider
+from activities.cluster_lifecycle import csi_folder, day1_clusters, day1_writer, day2_sigs, git_provider, nncp_values
 from shared.exceptions import Day1QueryInvalidError
 from shared.models.cluster_lifecycle import (
     ClusterFilePublishRequest,
@@ -35,7 +35,17 @@ from shared.models.cluster_lifecycle import (
     MergeRequestRequest,
     MergeRequestState,
 )
-from shared.models.segment_lifecycle import DhcpValues, SegmentType
+from shared.models.segment_lifecycle import (
+    CsiFolder,
+    CsiFolderRequest,
+    DhcpValues,
+    NncpSegment,
+    NncpTarget,
+    NncpTargetRequest,
+    NncpValuesPublication,
+    NncpValuesRequest,
+    SegmentType,
+)
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 
 CLUSTER = "ocp4-prep-e2e-site2-a"
@@ -410,3 +420,62 @@ def test_the_boundary_models_take_what_an_older_or_newer_side_sends():
         "hosted_cluster_namespace": "ns", "path": "p", "future": True,
     })
     assert (entry.env, entry.zone, entry.id, entry.problems) == (None, None, None, [])
+
+
+# --- allocate-pflex-segment's three: shared with the segment-lifecycle domain -------------------
+
+_PFLEX_LOCATION = dict(site="site1", env="prod", kind="hosted", mce="ocp4-prod-mce-site1-a", cluster_folder="ocp4-prod-herzi-site1")
+_BLOCK_URL = "https://git.test/redbull/gitops-day2-prod/sigs/block.git"
+_REDBULL_URL = "https://git.test/redbull/gitops-day2-prod/sigs/redbull.git"
+
+
+async def test_the_csi_folder_is_read_in_the_block_sig_whatever_the_request(env, monkeypatch):
+    """Which sig is read is a constant: the request names a branch and a cluster, never a repo."""
+    seen = {}
+
+    async def fake_read(**kwargs):
+        seen.update(kwargs)
+        return CsiFolder(path="p/csi/csi.yaml", branch=kwargs["request"].branch, revision="c" * 40,
+                         extra_values_file="values-pflex-site1-a.yaml", storage_name="pflex-site1-a")
+
+    monkeypatch.setattr(csi_folder, "read", fake_read)
+    request = CsiFolderRequest(**_PFLEX_LOCATION, branch="feature/add-csi-herzi")
+    folder = await env.run(limb.read_csi_folder, request)
+    assert folder.storage_name == "pflex-site1-a"
+    assert seen == {"repo_url": _BLOCK_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_target_is_inspected_in_the_redbull_sig(env, monkeypatch):
+    seen = {}
+
+    async def fake_inspect(**kwargs):
+        seen.update(kwargs)
+        return NncpTarget(branch="main", revision="d" * 40, registering_folder="f", values_path="f/nncp-pf/values.yaml",
+                          values_exists=False, deploy_config=None, deploy_config_candidates=["operators/nncp-pf/nncp-pf.yaml"])
+
+    monkeypatch.setattr(nncp_values, "inspect", fake_inspect)
+    request = NncpTargetRequest(**_PFLEX_LOCATION)
+    target = await env.run(limb.inspect_nncp_target, request)
+    assert target.deploy_config is None and target.values_exists is False
+    assert seen == {"repo_url": _REDBULL_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_values_are_published_to_the_redbull_sig_with_the_day2_token(env, monkeypatch):
+    from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
+
+    monkeypatch.setenv("DAY2_GIT_TOKEN", "sig-token")
+    monkeypatch.setattr(limb, "_settings", ClusterLifecycleActivitySettings())
+    seen = {}
+
+    async def fake_publish(**kwargs):
+        seen.update(kwargs)
+        return NncpValuesPublication(path="f/nncp-pf/values.yaml", branch="main", changed=True, commit_sha="e" * 40)
+
+    monkeypatch.setattr(nncp_values, "publish", fake_publish)
+    request = NncpValuesRequest(
+        **_PFLEX_LOCATION, cluster="prod-herzi-site1", storage_name="pflex-site1-a", cluster_seg="111.43.2",
+        segments=[NncpSegment(id=347, ip="10.1.2")],
+    )
+    publication = await env.run(limb.publish_nncp_values, request)
+    assert publication.changed and publication.commit_sha == "e" * 40
+    assert seen == {"repo_url": _REDBULL_URL, "token": "sig-token", "request": request}

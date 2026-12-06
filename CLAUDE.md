@@ -31,7 +31,7 @@ every teammate; use them in this order and keep them in step:
   `ApplicationError` from workflow code, one `run()`
   argument, no `await` in a workflow's `finally` and no `workflow.in_workflow()` without the run's
   own id, `connect_temporal` only, git only through `activities/git_repo.py` — a `fresh_clone`
-  that pushes, a `snapshot` for every read — day1's layout spelled only in `activities/day1_repo.py`,
+  that pushes, a `snapshot` for every read, `read_once` for a short-lived branch — day1's layout spelled only in `activities/day1_repo.py`,
   interface ↔ implementation ↔ worker registration,
   `_WORKER_SPECS`, router paths and 202s, Dockerfile CMDs, each limb's row in CI's build matrix
   naming its own image and chart, a settings package that re-exports nothing, a docs page per started workflow). It runs on every Edit/Write through the PostToolUse hook in
@@ -42,14 +42,15 @@ A rule that can be checked belongs in the checker; one that cannot belongs here 
 the matching rules file. When a rule changes, all three move in ONE commit. The checker
 is the tie-breaker: an edit it flags is wrong until the rule itself is changed. A
 documented exception is marked where it lives, `# conventions: allow <RULE> — <reason>`,
-and recorded here. Five today: the agent call's bounded retry in `cluster_upgrade/dispatch.py`
+and recorded here. Four today: the agent call's bounded retry in `cluster_upgrade/dispatch.py`
 (WF007, §5); upgrade-targets' missing progress query (WF014: a synchronous question
-answered in the response, §2, so nothing polls it); `day1_writer.publish`'s re-run check, a
-fresh clone that only reads (AC008: the writer's own "already there" half, on a branch per
-cluster that a snapshot would keep cached for the pod's life); and two paths that look like
+answered in the response, §2, so nothing polls it); and two paths that look like
 day1's and are not (AC009): day2's tree in `upgrade_gitops/day2_repo.py` and
 `cluster_lifecycle/day2_sigs.py`, and the upgrade rules' `upgrade/mces/<mce>.yaml` in
-`upgrade_gitops/upgrade_rules.py`.
+`upgrade_gitops/upgrade_rules.py`. (Two more were RETIRED on 2026-12-06 by `git_repo.read_once`,
+the reader of a short-lived branch: `day1_writer.publish`'s re-run check and `csi_folder.read`
+had each read a branch once through a `fresh_clone` marked `allow AC008`. Do not mark a read
+again: a branch read once takes `read_once`, any other read `snapshot`.)
 
 ## 1. Domain-driven monorepo: three layers, strictly separated
 
@@ -61,7 +62,9 @@ shared/                      Contract layer — the API between brain and limbs
   <rule>.py                  A pure rule BOTH sides apply, in one place: bmc_address.py,
                                cluster_names.py and infraenv_names.py (the naming
                                convention), vm_requests.py (a VM's size as the
-                               scheduler counts it), upgrade_layout.py
+                               scheduler counts it), upgrade_layout.py, day2_paths.py
+                               (the day2 sig tree: a cluster's csi folder parsed, its
+                               nncp-pf path built)
   settings/<limb>.py         pydantic-settings BaseSettings (fail-fast typed config),
                                ONE module per worker + temporal.py; __init__ imports nothing
   logging_config.py          Shared worker logging setup
@@ -85,8 +88,12 @@ activities/<domain>/         The execution "limbs" (one deployment per domain)
                                holding no settings and no Temporal, so it is testable
                                with no worker: day1_writer.py (the cluster file on its
                                branch), git_provider.py (GitLab merge requests),
-                               day2_sigs.py (the sig repos), dhcp_api.py (the
-                               DHCP scope API), server_scan.py (the inventory API),
+                               day2_sigs.py (the sig repos), csi_folder.py and
+                               nncp_values.py (a cluster's csi folder in the block
+                               sig, its nncp-pf values in the redbull sig),
+                               dhcp_api.py (the DHCP scope API), layer2_api.py (the
+                               Segments Manager's storage arrays),
+                               server_scan.py (the inventory API),
                                cluster_api.py (the Kubernetes API, its idempotency
                                rule and its error classification),
                                hosted_cluster_api.py (a HOSTED cluster's API, read
@@ -215,7 +222,12 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   credential is): `list_day1_clusters` (day1's clusters by site, env, kind and zone, for any
   workflow whose own limb has no day1 token) and `list_kv_clusters` (a zone's KV clusters oldest
   first, for create-vm, with the placement buffer — `HEADROOM_BUFFER_PERCENT`, this worker's, §4).
-  Both under a "shared with…" header in `shared/interfaces/cluster_lifecycle.py`.
+  Both under a "shared with…" header in `shared/interfaces/cluster_lifecycle.py`. For the same
+  reason it holds allocate-pflex-segment's three git steps (2026-12-04, §4): `read_csi_folder`
+  (the `block` sig, a caller-named branch), `inspect_nncp_target` and `publish_nncp_values` (the
+  `redbull` sig's default branch) — the day2 token is here, so the segment-lifecycle limb gets
+  no git token and no git binary back. Which sig each reaches is a constant
+  (`shared/day2_paths.py`), never a request field.
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers
@@ -241,10 +253,13 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   one id — and, where the workflow's scope includes one, the segment TYPE: allocation is scoped per
   (cluster, site, type), so `allocate-segment-<TYPE>-<cluster>` without the type would make two
   legitimate allocations of one cluster collide. (initialize-segment's id has no type because a
-  segment is created without one — §4.) The domain currently holds THREE workflows
-  (`initialize-segment`, `allocate-segment`, `release-segment`), each on its own workflow queue,
-  sharing the one limb deployment. release-segment's id mirrors allocate's
-  (`release-segment-<TYPE>-<cluster>`): it gives back the one allocation a (cluster, type) holds. Id builders live in `shared/workflow_ids.py` — ONE definition per scheme, importable
+  segment is created without one — §4.) The domain currently holds FOUR workflows
+  (`initialize-segment`, `allocate-segment`, `release-segment`, `allocate-pflex-segment`), each on
+  its own workflow queue, sharing the one limb deployment. release-segment's id mirrors allocate's
+  (`release-segment-<TYPE>-<cluster>`): it gives back the one allocation a (cluster, type) holds.
+  allocate-pflex-segment's is `allocate-pflex-segment-<cluster>`, the cluster as the Segments
+  Manager names it: the workflow's name carries the vendor, and the Segments Manager allows a
+  cluster ONE array of a vendor, so nothing else scopes a run. Id builders live in `shared/workflow_ids.py` — ONE definition per scheme, importable
   from both routers and workflow code. The routers are the only callers today, but the location is
   deliberate: a workflow file can never import a router (FastAPI ≠ sandbox-safe), so the moment a
   workflow needs a sibling's id a router-side scheme would have to be duplicated.
@@ -1952,6 +1967,134 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   workflow is the entry point). When a deprovision-cluster workflow exists it owns the teardown (delete
   the file, a bounded wait for the Application to disappear) and starts release-segment as a child;
   the hook is deleted then, release-segment does not change.
+- **allocate-pflex-segment gives a cluster its PowerFlex storage networks: from the csi folder the
+  `block` tenant added, to `nncp-pf/values.yaml` in the `redbull` sig**
+  (`workflow_domains/segment_lifecycle/allocate_pflex_segment.py`, own queue
+  `allocate-pflex-segment-workflow`, id `allocate-pflex-segment-<cluster>`, API `POST
+  /workflows/segment-lifecycle/allocate-pflex-segment` with `csi_path` and `branch`, both required,
+  nothing else accepted). Designed with the operator 2026-12-04, built 2026-12-06. Why it exists:
+  the Segments Manager gained LAYER 2 segments — a storage ARRAY (`storage_name`, a vendor, a site,
+  four VLAN + /16 networks) hands each attached cluster one /24 per network — and nothing consumed
+  them: `block` deploys its `csi` operator to a cluster by adding `<cluster folder>/csi/` in its
+  sig, each such cluster then needs the array's four VLANs on its nodes (the `redbull` tenant's
+  operator `nncp-pf`), and nobody allocated the networks or wrote that operator's values. Block's
+  CI will call the route and read the run's result (NOT built here). The pieces that are decisions:
+  - **The name says PowerFlex, the activities say layer 2.** Everything about the run is that
+    vendor's (the csi folder, four networks, nncp-pf); the Segments Manager activities under it
+    keep the manager's own word and take the vendor as a value (`get_layer2_array`,
+    `allocate_layer2_segments`, `find_layer2_allocation`), so another vendor's workflow reuses them.
+  - **The PATH is parsed ONCE, at the edge, by `shared/day2_paths.py`**, and carried as typed
+    parts (site, env, kind, mce, cluster folder, cluster) — never parsed on replay. Two shapes:
+    `sites/<site>/<env>/mces/<mce>/<cluster>/csi[/csi.yaml]` (hosted, layer 3 type `HC`) and
+    `…/mces/<mce>/in-cluster/csi[/csi.yaml]` (the MCE itself, type `MCE`). **Hosted clusters and
+    MCEs only** (the operator): a UPI cluster's path is a 422 saying so. Every `sites/…` literal of
+    the day2 tree this workflow needs lives in that module (AC009 scans the router, the workflow
+    and the limb modules and exempts `shared/`); the limb re-validates the typed parts
+    (`Day2PathInvalidError`, permanent) because a run can be started outside the API.
+  - **Constants, never inputs**: the sigs (`block` read, `redbull` written), the operator folders
+    (`csi`, `nncp-pf`), the vendor. The API has no auth (§9) and the run ends in a push to a
+    default branch, so nothing a caller sends chooses a repo, a folder or an array's vendor.
+  - **A cluster is known to the Segments Manager by its day2 folder name WITHOUT `ocp4-`**, hosted
+    cluster and MCE alike (the operator: "Without ocp4- only"), for its layer 3 segment and its
+    array attachment both; only that spelling is looked up. KNOWN MISMATCH, reported and NOT
+    fixed here: provision-cluster allocates a hosted cluster's `HC` segment WITH `ocp4-` (its
+    route canonicalises to the day1 file stem), and the server-lifecycle workflows look up an
+    MCE's `INVENTORY` segment WITH it — so a cluster provision-cluster made fails this run at
+    `resolving-cluster-segment` (`ClusterSegmentNotFoundError`, which says the name was looked up
+    without the prefix) until its name in the Segments Manager is corrected. Do not "fix" it by
+    looking up both spellings: one cluster under two names is what the decision rules out.
+  - **`cluster_seg` comes from the Segments Manager**, not from day1 (the day2 chain has no
+    `chartParameters`, and day1 holds no network for an MCE): the cluster's layer 3 allocation of
+    its kind's type, through the existing `find_cluster_allocation`, which must be a /24 at the
+    path's site (`ClusterSegmentUnusableError`).
+  - **The csi file is read on a branch the REQUEST names** (pushing to `block`'s default branch
+    is forbidden, so its CI runs on a feature branch). Because that name comes from an API with
+    no auth: it is a plain branch name or a 422 (`day2_paths.branch_problem`); the file must be a
+    regular file inside the clone (a symlink refused), at most 256 KiB, UTF-8; and the YAML
+    parser's own text never enters an error. `storage_name` is the basename of
+    `extraValuesFile`, `values-<storage-name>.yaml` (directories before it allowed), from that
+    file only. A missing branch is PERMANENT here and only here (§5).
+  - **Everything that can refuse the run is checked BEFORE the allocation**: the csi file, the
+    cluster's folder in the `redbull` sig (`NncpClusterFolderMissingError` — a folder is a
+    registration, and registering is not this workflow's; the operator: fail before allocating),
+    the layer 3 segment, the array (exists, PowerFlex, the path's site, four networks:
+    `Layer2ArrayNotFoundError`, `Layer2ArrayMismatchError`). The registering folder is, per kind,
+    what day2's generators discover: a hosted cluster's own folder, and for an MCE the MCE's
+    folder `…/mces/<mce>` (git keeps no empty `in-cluster/`, so the write may create it).
+  - **The allocation's ambiguous status codes are told apart by a follow-up READ, never by
+    message text** (`activities/segment_lifecycle/layer2_api.py`): 409 = the cluster is on another
+    array of the vendor (`Layer2ClusterOnAnotherArrayError`) or a concurrent allocation (retried);
+    503 = the array is full, `free == 0` (`Layer2ArrayFullError`) or the database is down
+    (retried); 404 = the array is gone (permanent) or the route is missing — a Segments Manager
+    from before layer 2 — (retried). The array is read through the LIST route
+    (`GET /api/layer2-segments?storage_name=`, matched exactly) for the same reason: an empty
+    list is "no such array", a 404 there "no layer 2 routes". 400/422 is
+    `Layer2AllocationRejectedError`. Its HTTP timeout is 20 s so the POST and its follow-up read
+    fit one 90-s attempt (a test pins the arithmetic).
+  - **Verify, then write** (§6): `find_layer2_allocation` must list the cluster on exactly ONE
+    array of the vendor, the one asked for, with the /24s the allocation returned, one per network
+    of the array, else `AllocationNotConfirmed` and nothing is written to git.
+  - **nncp-pf is pushed STRAIGHT to the `redbull` sig's default branch** (the operator; as
+    provision-cluster pushes its day2 folders), `<cluster folder>/nncp-pf/values.yaml`:
+    `cluster_seg: "111.43.2"` and `segments:` of `- id: <vlan>` / `ip: "<three octets>"`, in the
+    array's network order — EVERY address three octets on purpose (the operator: "all segments
+    lack the 4th octet"), written by hand as quoted YAML, no marker comment. The registering
+    folder is checked AGAIN in the push's clone. **An existing file is compared on the keys the
+    run owns** (`cluster_seg`, the `id`/`ip` pairs; other keys and comments left alone): equal is
+    success, `changed: false`, nothing pushed; different, a key twice, or unparseable is
+    `NncpValuesConflictError`, NOTHING overwritten (the operator) — the one refusal after the
+    allocation, because it needs the allocation to compare with. The publisher refuses to write
+    through a symlink and re-checks the values' shape (`NncpValuesInvalidError`).
+  - **One token, no new setting, no chart change** (the operator): the cluster-lifecycle worker's
+    existing day2 token (`DAY2_GIT_TOKEN`, else the group token) reads `block` and pushes
+    `redbull` through `DAY2_SIG_REPO_URL_TEMPLATE`. It must be able to do both.
+  - **All git through `activities/git_repo.py`**. It had no uncached reader for a short-lived
+    branch (`snapshot` keeps one clone per (repo, branch) for the pod's life), so this change
+    added one, `read_once` (§5), which the csi read uses — and with it provision-cluster's
+    re-run check, the one other read that had needed a marked `fresh_clone` (§0).
+  - **A missing nncp-pf deploy config is a WARNING, not a failure**: without
+    `operators/nncp-pf/nncp-pf.yaml` (or a default's, or the cluster's own) the cluster's leaf
+    Application has no chart to render, which is the `redbull` sig's to add; the run completes
+    and says so in `result.warnings`, listing where it looked.
+  - **Nothing is undone on failure**: the allocation is idempotent and a re-run converges. There
+    is NO release workflow yet: a dropped merge request leaves the cluster attached and its
+    values.yaml in place; moving a cluster to another array is refused by the Segments Manager
+    until it is released there by hand (`POST /api/layer2-segments/release`).
+  - **Beyond the reviewed plan, the lead's**: `Layer2AllocationRejectedError` and
+    `NncpValuesInvalidError` (two permanent classes the plan's list lacked),
+    `activities/cluster_lifecycle/sig_tree.py` (the path re-validation and the symlink guards both
+    git modules share), and the 20 s HTTP timeout (the plan said 25 s).
+  - **Deploy order**: the Segments Manager (layer 2 routes) → the brain → both limbs (CI's
+    order). A limb that lags answers "activity not registered" and the run waits; a Segments
+    Manager without the routes is waited for too.
+  - **THE 2026-12-06 LAB (cluster-qcl8n) ran the branch against a real GitLab and a real
+    Segments Manager**: the branch's brain, API and both limbs run locally on their own
+    Temporal dev server (the platform's release there polls the same activity queues without
+    the new activities, so the cluster's own Temporal was not used), the cluster's GitLab
+    (its sigs are projects `sigs/<sig>`; `sigs/block` was created for the lab and left) with
+    the deployed worker's own group token, and the cluster's Segments Manager (0.1.26, its
+    seeded arrays). Proven there: a hosted cluster's run completed in 21 s — csi read on a
+    feature branch, the four /24s allocated, read back, `nncp-pf/values.yaml` committed to the
+    `redbull` sig's protected `main` in exactly the pattern, the cluster listed on the array;
+    the same request again `changed: false` with no commit; an MCE's in-cluster path, keyed on
+    the MCE's name and its `MCE` segment; no cluster folder → `NncpClusterFolderMissingError`, nothing
+    allocated; a csi.yaml naming another array of the site → the Segments Manager's real 409,
+    classified by the follow-up read as `Layer2ClusterOnAnotherArrayError`; a branch that does
+    not exist → `ValuesBranchNotFoundError` in 4 s; a UPI path → 422; a values.yaml a person
+    gave a comment and another key → `changed: false`, their edits intact; one whose `ip` a
+    person changed → `NncpValuesConflictError`, not overwritten. One run met the laptop
+    sleeping: five attempts failed on DNS and were retried, and the next one gave the real
+    answer — an outage out-waited. Neither token appears in the workers' logs or in any history. Eight of
+    its histories are goldens (`tests/histories/allocate_pflex_segment/lab-cluster-qcl8n-*.json`).
+    NOT proven there: the names the Segments Manager really holds (that instance had NO layer 3
+    segment, so the lab created its two itself, without `ocp4-`; its layer 2 seed clusters are
+    named `ocp4-prod-a`), block's CI, Argo CD rendering nncp-pf from the file (no Argo CD there
+    reads a sig), `Layer2ArrayFullError` (no array was filled; read in the Segments Manager's
+    `layer2_service.py` instead: its 503 "is full" and the list route's `free` come from the same
+    count, the allocatable offsets no attached cluster covers, so full is exactly `free == 0` —
+    and `free` is NOT capacity less the clusters, a cluster attached outside the allocatable
+    range uses no slot, which is what that instance's seed data showed), and the deployed
+    chart's worker (the image was never built: the limbs ran from source).
 - **THE FIREWALL FLOW IS GONE. Do not re-add it.** There used to be another dependency here: the
   **next** connectivity service, another team's air-gapped firewall approver. initialize-segment
   discovered same-site peers, submitted open-rules requests (plus MCE↔BMC rules from a
@@ -2079,6 +2222,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   commit is the same tree, so nothing cached ever answers for the remote, and an unreachable one
   fails as a clone does. The snapshot is shared and read-only (a repo's own script runs in a
   throwaway copy, `scratch`), and every read result carries the commit it read (`revision`). A
+  READER of a SHORT-LIVED branch — one a caller names, one per cluster — takes
+  `git_repo.read_once(...)` instead (2026-12-06): a clone into a `TemporaryDirectory`, removed
+  with the block, yielding a `BranchTree` (`path`, `revision`) that holds no token and has no git
+  method, so it cannot push; a snapshot would keep one clone per branch for the pod's life. A
   `fresh_clone` block must reach `commit_and_push` (AC008). day1's layout
   (`sites/<site>/mces/<folder>/hostedClusters/`) is written down in `activities/day1_repo.py` ONLY
   (AC009): a read asks `Day1`, a write builds its path with that module's helpers, and a workflow
@@ -2096,8 +2243,12 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (unreachable is not missing). The CALLER classifies both: the workflows retry a missing branch
   (`main`, a sig's default branch, provision-cluster's own branch just checked — a repo to fix, not a
   run to fail; `tests/test_error_classification.py`), and upgrade-gitops's `write_incident` turns it
-  into a note (Brain never holds a gate). Its non-retryable caller was allocate-segment's
-  caller-named branch, gone since 2026-11-11 (§4).
+  into a note (Brain never holds a gate). Its ONE non-retryable caller is allocate-pflex-segment's
+  csi read (2026-12-04, §4): the branch is the caller's, so one that does not exist is a wrong
+  request — the workflow keeps TWO retry policies built from one tuple, the missing branch
+  permanent for `read_csi_folder` and retried for its two calls on the `redbull` sig's default
+  branch (`TestAllocatePflexSegmentClassification` pins which call runs under which). The
+  earlier one, allocate-segment's caller-named branch, went on 2026-11-11 (§4).
 - **Cross-workflow orchestration — two shapes, chosen by whether the parent's OUTCOME depends on
   the child.** A FAN-OUT (one run per item, each answering to its own id and failure, the /bulk
   philosophy) starts siblings DETACHED: `workflow.start_child_workflow(...,
@@ -2719,6 +2870,12 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   (`{"cluster", "site"}`) is a MANUAL allocation on the same id provision-cluster's child uses, so
   the two dedup; `values_branch` is a 422 (§4). `POST .../release-segment` (`{"cluster"}`) is
   called by the hostedcluster-setup chart's PostDelete hook once a cluster's Application is gone (§4).
+  `POST .../allocate-pflex-segment` (`{"csi_path", "branch"}`, both required, nothing else) is
+  ASYNC: the path is parsed at the edge into the run's typed parts (a UPI path, any other path,
+  a branch that is no plain branch name: 422), the id is `allocate-pflex-segment-<cluster without
+  ocp4->`, and a second request while that cluster's run is going is a 409 WHATEVER its branch.
+  Block's pipeline polls the run and reads its result; it needs its own deadline, since an outage
+  is out-waited (§4).
   `POST /workflows/cluster-lifecycle/provision-cluster?cluster=<name>&mce=<folder>` is ASYNC and its
   BODY IS THE HOSTED-CLUSTER YAML (`Content-Type: application/yaml`; Swagger's "Try it out" shows
   the slim example to edit): the edge refuses only what could not be a cluster file (empty, over

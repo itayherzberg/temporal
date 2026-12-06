@@ -23,7 +23,8 @@ What is provision-cluster's:
     commit with the `mcConfigMap` section on top. A branch already there is a
     re-run: its file must mean the same as this run's (same_cluster_file),
     and then nothing is pushed. A WRITE: every clone a fresh
-    TemporaryDirectory, ONE per activity attempt.
+    TemporaryDirectory, ONE per activity attempt; the re-run's read of the
+    branch is git_repo.read_once, which caches nothing and cannot push.
 """
 
 from __future__ import annotations
@@ -138,10 +139,10 @@ async def publish(
             )
             return ClusterFileRef(relative_path=path, branch=branch, commit_sha=sha, changed=True, dhcp_values=dhcp_values)
 
-    # conventions: allow AC008 — the writer's own "already there" half: a re-run reads the
-    # branch this workflow pushed, once. One branch per cluster, so a snapshot of each would
-    # stay in the cache for as long as the pod lives.
-    async with git_repo.fresh_clone(
+    # The writer's own "already there" half: a re-run reads the branch this workflow pushed,
+    # once. One branch per cluster, so a snapshot of each would stay in the cache for as long
+    # as the pod lives.
+    async with git_repo.read_once(
         repo_url=repo_url, token=token, repo="day1", prefix="day1-rerun-", branch=branch,
         missing_message=f"branch {branch} vanished between the check and the clone",
     ) as day1:

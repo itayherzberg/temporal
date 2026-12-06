@@ -43,6 +43,10 @@ _ADD_SERVER_TO_MCE = (
     / "workflow_domains/server_lifecycle/add_server_to_mce.py"
 )
 
+# The cluster-lifecycle limb's modules that serve allocate-pflex-segment ONLY (the csi
+# folder in the block sig, nncp-pf in the redbull sig): classified by that workflow.
+_PFLEX_GIT_MODULES = {"csi_folder.py", "nncp_values.py", "sig_tree.py"}
+
 
 def _workflow_raised_errors() -> set[str]:
     """Error classes whose docstring marks them as raised from workflow code."""
@@ -542,8 +546,13 @@ class TestProvisionClusterClassification:
         assert used == {"UnsupportedSegmentType", "SiteMissingError", "UnknownSite", "AllocationNotConfirmed"}
 
     def _raised_by_the_limb(self) -> set[str]:
+        # The limb also serves allocate-pflex-segment (the csi folder, nncp-pf): those
+        # modules' errors are that workflow's to classify (TestAllocatePflexSegmentClassification),
+        # never demanded of provision-cluster's list, where they would be inert.
         root = pathlib.Path(__file__).resolve().parent.parent / "activities"
-        modules = [*sorted((root / "cluster_lifecycle").glob("*.py")), root / "git_repo.py", root / "day1_repo.py"]
+        own = [module for module in sorted((root / "cluster_lifecycle").glob("*.py")) if module.name not in _PFLEX_GIT_MODULES]
+        assert len(own) == len(list((root / "cluster_lifecycle").glob("*.py"))) - len(_PFLEX_GIT_MODULES)
+        modules = [*own, root / "git_repo.py", root / "day1_repo.py"]
         names = set()
         for module in modules:
             for node in ast.walk(ast.parse(module.read_text())):
@@ -571,3 +580,101 @@ class TestProvisionClusterClassification:
             "SegmentsManagerAuthError", "SegmentNotFoundError", "SegmentValidationError", "SegmentPoolExhaustedError",
         }
         assert not _workflow_raised_errors() & set(policy.non_retryable_error_types or [])
+
+
+class TestAllocatePflexSegmentClassification:
+    """The same invariants for allocate-pflex-segment (workflow_domains/segment_lifecycle/
+    allocate_pflex_segment.py), which calls TWO limbs under TWO policies: a missing
+    branch is permanent only at the csi read, where the caller named it."""
+
+    _WORKFLOW = pathlib.Path(__file__).resolve().parent.parent / "workflow_domains/segment_lifecycle/allocate_pflex_segment.py"
+    # Retried by design: the Segments Manager down, answering 5xx, or without its
+    # layer 2 routes yet; a sig clone or push that fails (a rejected push is re-done
+    # from a new clone); and the redbull sig's default branch missing (a repo to
+    # fix, not a run to fail — permanent only for the csi read's caller-named branch).
+    RETRIED = {"SegmentsManagerError", "ValuesRepoGitError", "ValuesBranchNotFoundError"}
+
+    def _raised(self) -> set[str]:
+        root = pathlib.Path(__file__).resolve().parent.parent / "activities"
+        modules = [
+            *(root / "cluster_lifecycle" / name for name in sorted(_PFLEX_GIT_MODULES)),
+            root / "segment_lifecycle" / "layer2_api.py", root / "git_repo.py",
+        ]
+        # Every shared error BUILT there, not only `raise X(...)`: some are made by a
+        # helper that returns the exception (`raise _missing_folder(...)`).
+        names = set()
+        for module in modules:
+            for node in ast.walk(ast.parse(module.read_text())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    names.add(node.func.id)
+        return {
+            name for name in names
+            if isinstance(getattr(exceptions, name, None), type) and issubclass(getattr(exceptions, name), Exception)
+        }
+
+    def test_every_error_its_modules_raise_is_permanent_or_retried_on_purpose(self):
+        from workflow_domains.segment_lifecycle.allocate_pflex_segment import _PERMANENT_ACTIVITY_ERRORS
+
+        permanent = {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS}
+        raised = self._raised()
+        assert {"CsiFileNotFoundError", "NncpClusterFolderMissingError", "Layer2ArrayFullError"} <= raised, sorted(raised)
+        assert raised <= permanent | self.RETRIED, sorted(raised - permanent - self.RETRIED)
+        assert not self.RETRIED & permanent
+
+    def test_its_permanent_errors_are_exactly_these(self):
+        from workflow_domains.segment_lifecycle.allocate_pflex_segment import _PERMANENT_ACTIVITY_ERRORS
+
+        assert {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS} == {
+            # the Segments Manager's answers
+            "SegmentsManagerAuthError", "AmbiguousAllocationError", "Layer2ArrayNotFoundError", "Layer2ArrayFullError",
+            "Layer2ClusterOnAnotherArrayError", "Layer2AllocationRejectedError",
+            # the two sigs
+            "Day2PathInvalidError", "CsiFileNotFoundError", "CsiStorageNameError", "NncpClusterFolderMissingError",
+            "NncpValuesConflictError", "NncpValuesInvalidError",
+        }
+
+    def test_a_missing_branch_is_permanent_for_the_csi_read_and_only_there(self):
+        from workflow_domains.segment_lifecycle import allocate_pflex_segment as module
+
+        everywhere = set(module._RETRY_POLICY.non_retryable_error_types or [])
+        csi_read = set(module._CSI_READ_RETRY_POLICY.non_retryable_error_types or [])
+        assert csi_read - everywhere == {"ValuesBranchNotFoundError"}
+        assert everywhere <= csi_read
+        for policy in (module._RETRY_POLICY, module._CSI_READ_RETRY_POLICY):
+            assert policy.maximum_attempts == 0, "retries are unbounded"
+            for name in policy.non_retryable_error_types or []:
+                assert isinstance(getattr(exceptions, name, None), type), name
+            assert not _workflow_raised_errors() & set(policy.non_retryable_error_types or [])
+
+    def test_only_the_csi_read_runs_under_the_branch_policy(self):
+        tree = ast.parse(self._WORKFLOW.read_text())
+        policies = {}
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "execute_activity"):
+                continue
+            policy = next(keyword.value.id for keyword in node.keywords if keyword.arg == "retry_policy")
+            policies.setdefault(policy, set()).add(node.args[0].id)
+        assert policies == {
+            "_CSI_READ_RETRY_POLICY": {"read_csi_folder"},
+            "_RETRY_POLICY": {"inspect_nncp_target", "find_cluster_allocation", "get_layer2_array",
+                              "allocate_layer2_segments", "find_layer2_allocation", "publish_nncp_values"},
+        }
+
+    def test_both_lists_are_derived_from_classes_and_every_type_is_a_workflow_raised_class(self):
+        tree = ast.parse(self._WORKFLOW.read_text())
+        listed = [
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.keyword) and node.arg == "non_retryable_error_types"
+        ]
+        assert len(listed) == 2 and not any(isinstance(value, ast.List) for value in listed)
+        raises = [
+            keyword for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ApplicationError"
+            for keyword in node.keywords if keyword.arg == "type"
+        ]
+        assert raises and not [keyword for keyword in raises if isinstance(keyword.value, ast.Constant)]
+        used = {keyword.value.value.id for keyword in raises}
+        assert used == {
+            "ClusterSegmentNotFoundError", "ClusterSegmentUnusableError", "Layer2ArrayMismatchError", "AllocationNotConfirmed",
+        }
+        assert used <= _workflow_raised_errors(), sorted(used - _workflow_raised_errors())

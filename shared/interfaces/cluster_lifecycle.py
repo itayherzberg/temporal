@@ -24,6 +24,14 @@ from shared.models.cluster_lifecycle import (
     MergeRequestRequest,
     MergeRequestState,
 )
+from shared.models.segment_lifecycle import (
+    CsiFolder,
+    CsiFolderRequest,
+    NncpTarget,
+    NncpTargetRequest,
+    NncpValuesPublication,
+    NncpValuesRequest,
+)
 from shared.models.vm_lifecycle import KvClusterList, KvClusterListRequest
 
 
@@ -193,5 +201,88 @@ async def list_kv_clusters(request: KvClusterListRequest) -> KvClusterList:
     lifecycle (a run recorded before the field: refused, never guessed), before
     any git call; the retryable ValuesRepoGitError / ValuesBranchNotFoundError
     (unreachable, or no `main`: waited out).
+    """
+    ...
+
+
+# --- shared with the segment-lifecycle domain -------------------------------------------
+#
+# allocate-pflex-segment (workflow_domains/segment_lifecycle/allocate_pflex_segment.py)
+# reads the `block` sig and writes the `redbull` sig through THIS limb: it holds
+# the day2 token (DAY2_GIT_TOKEN, else the group token), and the
+# segment-lifecycle limb runs no git at all (CLAUDE.md §2: an activity lives
+# where its credential is). The sigs and the operator folders are constants of
+# shared/day2_paths.py, never part of a request: a caller chooses a cluster,
+# not a repo or a path.
+
+
+@activity.defn
+async def read_csi_folder(request: CsiFolderRequest) -> CsiFolder:
+    """Read the cluster's `csi/csi.yaml` on `request.branch` of the block sig
+    and return the storage array it points at.
+
+    The storage name is the file name of csi.yaml's `extraValuesFile`,
+    `values-<storage-name>.yaml` (directories before it are allowed); it is
+    taken from that one file only. The branch is the CALLER's (block's
+    pipeline runs on a feature branch), so nothing of the read is cached: one
+    throwaway clone per attempt, and the result carries the commit it read.
+
+    Because that branch is caller-named on an API with no auth, the file must
+    be a regular file inside the clone (a symlink is refused, never followed)
+    of at most 256 KiB, and the YAML parser's own text never enters an error.
+
+    Observe-only, so trivially idempotent. Raises, all deterministic:
+    Day2PathInvalidError (parts or a branch that could not name one folder or
+    one branch; before any git call), CsiFileNotFoundError (no such regular
+    file on the branch), CsiStorageNameError (not one mapping, no
+    `extraValuesFile`, or not of that form), and ValuesBranchNotFoundError (no
+    such branch) — which THIS call's workflow lists as non-retryable, since
+    the caller named the branch. An unreachable repo or a refused token is the
+    retryable ValuesRepoGitError.
+    """
+    ...
+
+
+@activity.defn
+async def inspect_nncp_target(request: NncpTargetRequest) -> NncpTarget:
+    """Read the redbull sig's default branch for where the cluster's nncp-pf
+    goes, and refuse a cluster that is not registered there.
+
+    The folder that REGISTERS the cluster must exist: a hosted cluster's own
+    `…/mces/<mce>/<cluster>`, and for an MCE the MCE's `…/mces/<mce>` (its
+    `in-cluster` subfolder may be created by the write: git keeps no empty
+    folder). Also reports whether `nncp-pf/values.yaml` is already there and
+    the first deploy config for nncp-pf day2 would find for the cluster
+    (None: nothing renders the operator yet).
+
+    Observe-only: the remote is asked for the branch's head every call and
+    cloned only when it moved (git_repo.snapshot); the answer carries that
+    commit. Raises Day2PathInvalidError and NncpClusterFolderMissingError
+    (deterministic, non-retryable). An unreachable repo is the retryable
+    ValuesRepoGitError; a sig without its default branch
+    ValuesBranchNotFoundError, retried (a repo to fix).
+    """
+    ...
+
+
+@activity.defn
+async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublication:
+    """Write the cluster's `nncp-pf/values.yaml` on the redbull sig's default
+    branch: `cluster_seg` and one `id`/`ip` pair per storage network, in the
+    order given.
+
+    ONE fresh clone per attempt holds every check and the push. The
+    registering folder is checked again THERE: gone since inspect_nncp_target,
+    nothing is created. Idempotent by comparing what the file MEANS: an
+    existing file whose `cluster_seg` and `segments` (each `id` and `ip`)
+    equal the request's is success, `changed=False`, nothing pushed — other
+    keys and comments a person added are left alone. Any other content is
+    NncpValuesConflictError; the file is never overwritten.
+
+    A push the remote rejects (the branch moved) is the retryable
+    ValuesRepoGitError: the retry re-clones and meets its own file as
+    "already so" if the push had landed. Raises Day2PathInvalidError,
+    NncpClusterFolderMissingError and NncpValuesConflictError (deterministic,
+    non-retryable); ValuesBranchNotFoundError is retried.
     """
     ...

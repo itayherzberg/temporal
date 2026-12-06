@@ -17,11 +17,14 @@ from fastapi.testclient import TestClient
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from shared.consts import (
+    ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
     INITIALIZE_SEGMENT_WORKFLOW_QUEUE,
     RELEASE_SEGMENT_WORKFLOW_QUEUE,
 )
 from shared.models.segment_lifecycle import (
+    AllocatePflexSegmentInput,
+    AllocatePflexSegmentRunArgs,
     AllocateSegmentRunArgs,
     ReleaseSegmentRunArgs,
     SegmentType,
@@ -140,6 +143,7 @@ def test_routes_are_scoped_to_the_workflow_not_the_domain():
         "/workflows/segment-lifecycle/initialize-segment/bulk",
         "/workflows/segment-lifecycle/allocate-segment",
         "/workflows/segment-lifecycle/release-segment",
+        "/workflows/segment-lifecycle/allocate-pflex-segment",
     }
 
 
@@ -348,5 +352,132 @@ def test_release_rejects_a_body_that_does_not_fit(make_client, body):
     so the edge refuses it rather than silently ignoring it."""
     fake = _FakeClient(expected_queue=RELEASE_SEGMENT_WORKFLOW_QUEUE)
     response = make_client(fake).post(_RELEASE, json=body)
+    assert response.status_code == 422
+    assert fake.started == []
+
+
+# --- allocate-pflex-segment ---
+
+_PFLEX = "/workflows/segment-lifecycle/allocate-pflex-segment"
+_HOSTED_CSI = "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml"
+_IN_CLUSTER_CSI = "sites/site1/prod/mces/ocp4-prod-mce-site1-a/in-cluster/csi/csi.yaml"
+_PFLEX_BODY = {"csi_path": _HOSTED_CSI, "branch": "feature/add-csi-herzi"}
+
+
+def _pflex_client() -> _FakeClient:
+    return _FakeClient(expected_queue=ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE)
+
+
+def test_pflex_starts_on_the_clusters_id_and_carries_the_paths_parts(make_client):
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json=_PFLEX_BODY)
+
+    assert response.status_code == 202
+    # The cluster as the Segments Manager names it: the folder without ocp4-.
+    assert response.json() == {"workflow_id": "allocate-pflex-segment-prod-herzi-site1", "run_id": "run-1"}
+    (run_args,) = fake.args
+    assert isinstance(run_args, AllocatePflexSegmentRunArgs)
+    assert run_args.input == AllocatePflexSegmentInput(
+        site="site1", env="prod", kind="hosted", mce="ocp4-prod-mce-site1-a",
+        cluster_folder="ocp4-prod-herzi-site1", cluster="prod-herzi-site1", branch="feature/add-csi-herzi",
+    )
+    # What the data converter serializes survives the trip: the run never parses a path.
+    assert AllocatePflexSegmentRunArgs.model_validate_json(run_args.model_dump_json()) == run_args
+
+
+def test_pflex_an_mces_own_folder_is_keyed_on_the_mce(make_client):
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json={**_PFLEX_BODY, "csi_path": _IN_CLUSTER_CSI})
+
+    assert response.status_code == 202
+    assert response.json()["workflow_id"] == "allocate-pflex-segment-prod-mce-site1-a"
+    (run_args,) = fake.args
+    assert (run_args.input.kind, run_args.input.cluster, run_args.input.cluster_folder) == ("mce", "prod-mce-site1-a", None)
+
+
+def test_pflex_takes_the_folder_as_well_as_the_file(make_client):
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json={**_PFLEX_BODY, "csi_path": _HOSTED_CSI.removesuffix("/csi.yaml")})
+    assert response.status_code == 202
+    assert fake.started == ["allocate-pflex-segment-prod-herzi-site1"]
+
+
+def test_pflex_conflicts_while_the_clusters_run_is_going(make_client):
+    """The id carries no branch: one cluster, one PowerFlex array, one run at a
+    time — a second pipeline on another branch meets the first one's run."""
+    fake = _pflex_client()
+    client = make_client(fake)
+    assert client.post(_PFLEX, json=_PFLEX_BODY).status_code == 202
+    response = client.post(_PFLEX, json={**_PFLEX_BODY, "branch": "another-branch"})
+    assert response.status_code == 409
+    assert "allocate-pflex-segment-prod-herzi-site1" in response.json()["detail"]
+    assert fake.started == ["allocate-pflex-segment-prod-herzi-site1"]
+
+
+def test_pflex_refuses_a_upi_clusters_folder_and_says_so(make_client):
+    fake = _pflex_client()
+    response = make_client(fake).post(
+        _PFLEX, json={**_PFLEX_BODY, "csi_path": "sites/site1/prod/upi/ocp4-prod-upi-site1-a/csi/csi.yaml"},
+    )
+    assert response.status_code == 422
+    assert "UPI" in response.text and "not supported" in response.text
+    assert fake.started == []
+
+
+@pytest.mark.parametrize(
+    "csi_path",
+    [
+        "",
+        "/" + _HOSTED_CSI,
+        _HOSTED_CSI.removesuffix("csi.yaml"),
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1",
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nncp-pf/values.yaml",
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/values.yaml",
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/csi/csi.yaml",
+        "sites/site1/staging/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/../ocp4-prod-herzi-site1/csi/csi.yaml",
+        "sites/Site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+        "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4 prod/csi/csi.yaml",
+        "defaults/all/csi/csi.yaml",
+        "operators/csi/csi.yaml",
+    ],
+)
+def test_pflex_refuses_a_path_that_is_no_clusters_csi_folder(make_client, csi_path):
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json={**_PFLEX_BODY, "csi_path": csi_path})
+    assert response.status_code == 422, response.text
+    assert fake.started == []
+
+
+@pytest.mark.parametrize(
+    "branch",
+    ["", "-leading-dash", "two..dots", "ends.lock", "has space", "tilde~1", "caret^", "colon:x", "refs/heads/", "a//b",
+     "back\\slash", "question?", "star*", "bracket[", "at@{0}", "trailing/", "trailing."],
+)
+def test_pflex_refuses_what_is_no_plain_branch_name(make_client, branch):
+    """The branch goes to git on an API with no auth: a plain branch name or nothing."""
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json={**_PFLEX_BODY, "branch": branch})
+    assert response.status_code == 422, branch
+    assert fake.started == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"csi_path": _HOSTED_CSI},
+        {"branch": "feature/add-csi-herzi"},
+        {**_PFLEX_BODY, "vendor": "NetApp"},
+        {**_PFLEX_BODY, "storage_name": "pflex-site1-a"},
+        {**_PFLEX_BODY, "sig": "redbull"},
+        {**_PFLEX_BODY, "cluster": "prod-herzi-site1"},
+    ],
+    ids=["no branch", "no path", "a vendor", "a storage name", "a sig", "a cluster"],
+)
+def test_pflex_takes_the_path_and_the_branch_and_nothing_else(make_client, body):
+    """Both are required, and nothing a caller could steer the push with is accepted:
+    the sigs, the operators and the vendor are constants."""
+    fake = _pflex_client()
+    response = make_client(fake).post(_PFLEX, json=body)
     assert response.status_code == 422
     assert fake.started == []

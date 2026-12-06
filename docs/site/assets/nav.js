@@ -50,6 +50,13 @@
           name: "release-segment",
           href: "/segment-lifecycle/release-segment.html",
           blurb: "give the VLAN back to the pool"
+        },
+        {
+          // Two limbs: the Segments Manager calls on this domain's queue, the
+          // two sig repos (block read, redbull written) on cluster-lifecycle's.
+          name: "allocate-pflex-segment",
+          href: "/segment-lifecycle/allocate-pflex-segment.html",
+          blurb: "a cluster's PowerFlex storage networks, from block's csi folder to redbull's nncp-pf"
         }
       ]
     },

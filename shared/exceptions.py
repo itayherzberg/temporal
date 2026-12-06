@@ -123,13 +123,17 @@ class ValuesBranchNotFoundError(OrchestratorError):
     """The branch a limb asked a repo for does not exist on the remote:
     `git ls-remote --exit-code --heads` found no `refs/heads/<branch>`.
 
-    The CALLER classifies it. The workflows RETRY it: the branch is `main`, a
-    sig's default branch or one the run itself just checked, so a missing one
-    is a repo to fix, not a run to fail (tests/test_error_classification.py);
-    upgrade-gitops's write_incident turns it into a note (Brain holds no
-    gate). It was non-retryable for allocate-segment's caller-named branch,
-    gone since 2026-11-11. Any OTHER ls-remote failure (auth, DNS, a timeout)
-    is ValuesRepoGitError.
+    The CALLER classifies it. The workflows RETRY it where the branch is
+    `main`, a sig's default branch or one the run itself just checked: a
+    missing one is a repo to fix, not a run to fail
+    (tests/test_error_classification.py); upgrade-gitops's write_incident
+    turns it into a note (Brain holds no gate). It is NON-RETRYABLE for ONE
+    call, allocate-pflex-segment's read of the csi folder: there the CALLER
+    named the branch, and one that does not exist is a wrong request (that
+    workflow keeps two retry policies, and retries a missing default branch
+    of the redbull sig like everyone else). allocate-segment's caller-named
+    branch, the earlier non-retryable case, went on 2026-11-11. Any OTHER
+    ls-remote failure (auth, DNS, a timeout) is ValuesRepoGitError.
     """
 
 
@@ -216,6 +220,11 @@ class AllocationNotConfirmed(OrchestratorError):
 
     Raised BEFORE the git write, so the values repo never records a vlan the
     Segments Manager does not confirm. The message lists every mismatch.
+
+    allocate-pflex-segment raises it too, for its own read-back: the cluster
+    must be listed on exactly ONE PowerFlex array, the one asked for, with the
+    /24s the allocation returned, one per network of the array — again before
+    its git write (nncp-pf's values.yaml).
     """
 
 
@@ -1776,3 +1785,111 @@ class Day1QueryInvalidError(OrchestratorError):
     NON-RETRYABLE ApplicationError of this type, so no calling workflow has to
     list it: the activity is shared by other domains, and each would otherwise
     have to remember to."""
+
+
+# --- segment-lifecycle: allocate-pflex-segment -------------------------------
+# A cluster's PowerFlex storage networks: the Segments Manager's layer 2 arrays
+# (activities/segment_lifecycle/layer2_api.py) and two day2 sig repos, read and
+# written on the cluster-lifecycle limb (csi_folder.py, nncp_values.py).
+
+
+class Layer2ArrayNotFoundError(OrchestratorError):
+    """The Segments Manager has no storage array of the name csi.yaml points at
+    (`GET /api/layer2-segments?storage_name=` answered an empty list, or the
+    allocation answered 404 and the list then confirmed it). Deterministic —
+    non-retryable: the array is created there first
+    (`POST /api/layer2-segments`), or csi.yaml names the wrong one. A 404 from
+    a Segments Manager WITHOUT the layer 2 routes is not this: that one is the
+    retryable SegmentsManagerError."""
+
+
+class Layer2ArrayFullError(OrchestratorError):
+    """The storage array has no free cluster slot: the allocation answered 503
+    and the array then read back `free == 0`. Deterministic — non-retryable: a
+    slot frees only when a cluster is released from the array. A 503 with a
+    free slot still reported (the Segments Manager's database unreachable) is
+    the retryable SegmentsManagerError."""
+
+
+class Layer2ClusterOnAnotherArrayError(OrchestratorError):
+    """The cluster is already attached to ANOTHER array of the vendor: the
+    allocation answered 409 and the list of the cluster's arrays then named a
+    different one. The Segments Manager allows a cluster one array per vendor.
+    Deterministic — non-retryable: it is released there by hand first, or
+    csi.yaml names the wrong array. A 409 with no other array holding the
+    cluster (a concurrent allocation) is the retryable SegmentsManagerError."""
+
+
+class Layer2AllocationRejectedError(OrchestratorError):
+    """The Segments Manager refused the layer 2 allocation as invalid (400 or
+    422): a site it does not know, a cluster or storage name it does not
+    accept, or an array that is not of the site and vendor asked for.
+    Deterministic — non-retryable; its own message is carried, bounded."""
+
+
+class CsiFileNotFoundError(OrchestratorError):
+    """The branch the request named has no `csi/csi.yaml` in the cluster's
+    folder of the block sig — or what is there is not a regular file of the
+    clone (a symlink, a directory) or is larger than a deploy config can be.
+    Deterministic — non-retryable: the path or the branch of the request is
+    wrong, or the file is not pushed yet."""
+
+
+class CsiStorageNameError(OrchestratorError):
+    """csi.yaml does not say which storage array the cluster uses: it is not
+    one YAML mapping, it has no `extraValuesFile`, or that value's file name
+    is not `values-<storage-name>.yaml`. Deterministic — non-retryable. The
+    YAML parser's own text is never carried: the branch is caller-named."""
+
+
+class Day2PathInvalidError(OrchestratorError):
+    """A request reached the cluster-lifecycle limb with a site, env, kind,
+    MCE, cluster folder or branch that could not name one day2 folder or one
+    branch. The API edge refuses these with a 422, so this is a run started
+    around the router. Refused before any git call. Deterministic —
+    non-retryable."""
+
+
+class NncpClusterFolderMissingError(OrchestratorError):
+    """The cluster has no folder in the redbull sig: `…/mces/<mce>/<cluster>`
+    for a hosted cluster, the MCE's own `…/mces/<mce>` for an MCE. A folder is
+    a registration, and registering a cluster is not allocate-pflex-segment's.
+    Raised by `inspect_nncp_target` before anything is allocated, and again by
+    `publish_nncp_values` in the clone it would push from. Deterministic —
+    non-retryable."""
+
+
+class NncpValuesConflictError(OrchestratorError):
+    """`nncp-pf/values.yaml` already exists for the cluster and does not record
+    this allocation: another `cluster_seg`, other `id`/`ip` pairs, a key
+    written twice, or a file that is not one YAML mapping. Nothing was pushed.
+    Deterministic — non-retryable: a person decides which is right (the file
+    is never overwritten)."""
+
+
+class NncpValuesInvalidError(OrchestratorError):
+    """`publish_nncp_values` was handed values it does not write: a
+    `cluster_seg` or a segment `ip` that is not the first three octets of an
+    IPv4 /24, a segment `id` that is not a VLAN, or the same VLAN twice. The
+    workflow derives them from the Segments Manager's answers and refuses a
+    non-/24 itself, so this is a run started around it. Refused before any git
+    call. Deterministic — non-retryable."""
+
+
+class ClusterSegmentNotFoundError(OrchestratorError):
+    """WORKFLOW-RAISED. The Segments Manager holds no layer 3 segment of the
+    cluster's type (HC for a hosted cluster, MCE for an MCE) under the name
+    allocate-pflex-segment looks up: the day2 folder name without `ocp4-`.
+    Raised before anything is allocated or written."""
+
+
+class ClusterSegmentUnusableError(OrchestratorError):
+    """WORKFLOW-RAISED. The cluster's layer 3 segment cannot be written as
+    `cluster_seg`: it is not an IPv4 /24, or the Segments Manager holds it at
+    another site than the csi path's. Raised before anything is allocated."""
+
+
+class Layer2ArrayMismatchError(OrchestratorError):
+    """WORKFLOW-RAISED. The storage array csi.yaml points at is not a PowerFlex
+    array, is not at the csi path's site, or does not have the four networks a
+    PowerFlex array has. Raised before anything is allocated."""

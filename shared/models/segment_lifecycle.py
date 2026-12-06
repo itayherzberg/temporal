@@ -307,3 +307,231 @@ class DhcpScopeState(BaseModel):
 
     found: bool
     exclusions: list[DhcpExclusion] = Field(default_factory=list)
+
+
+# --- allocate-pflex-segment -------------------------------------------------
+# The domain's fourth workflow: a cluster's PowerFlex storage networks. Given
+# the csi folder the `block` sig added for a cluster, it allocates the
+# cluster's layer 2 segments on the storage array csi.yaml points at and
+# writes `nncp-pf/values.yaml` for the same cluster in the `redbull` sig.
+# Models carrying "Layer2" are the Segments Manager's own shapes (its word for
+# a storage array's networks) and take the vendor as a value; the Csi* and
+# Nncp* ones cross to the cluster-lifecycle limb, which holds the day2 token.
+
+
+class Day2ClusterLocation(BaseModel):
+    """Where a cluster's operator folders sit in a day2 sig, as typed parts
+    (shared/day2_paths.py builds every path from them).
+
+    `mce` and `cluster_folder` are day2 FOLDER names, verbatim. `kind` is
+    `hosted` (a hosted cluster's own folder under the MCE's) or `mce` (the
+    MCE's `in-cluster` folder, `cluster_folder` None).
+    """
+
+    site: str = Field(min_length=1)
+    env: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    mce: str = Field(min_length=1)
+    cluster_folder: str | None = None
+
+
+class AllocatePflexSegmentInput(Day2ClusterLocation):
+    """Input to AllocatePflexSegmentWorkflow: the csi folder, already parsed.
+
+    The router parses the request's `csi_path` ONCE (shared/day2_paths.py) and
+    the run carries the parts, never parsing a path again on replay.
+    `cluster` is the name the Segments Manager knows the cluster by: the
+    folder name without `ocp4-` (the hosted cluster's, or the MCE's for
+    `kind` mce). `branch` is the branch of the block sig the csi folder is
+    read from: block's main cannot be pushed to, so its pipeline runs on a
+    feature branch.
+    """
+
+    cluster: str = Field(min_length=1)
+    branch: str = Field(min_length=1)
+
+
+class AllocatePflexSegmentRunArgs(BaseModel):
+    """The workflow's single argument (same single-model rule as
+    InitializeSegmentRunArgs)."""
+
+    input: AllocatePflexSegmentInput
+
+
+class AllocatePflexSegmentProgress(BaseModel):
+    """Returned by the workflow's `progress` query (surfaced by the status
+    API). `storage_name` is set once csi.yaml has been read."""
+
+    phase: str
+    cluster: str | None = None
+    storage_name: str | None = None
+
+
+class Layer2Segment(BaseModel):
+    """One VLAN and the subnet carried on it, as the Segments Manager pairs
+    them: a /16 for an array's network, a /24 for a cluster's share of it."""
+
+    vlan_id: int
+    segment: str = Field(min_length=1)  # CIDR
+
+
+class Layer2Array(BaseModel):
+    """A storage array as the Segments Manager lists it
+    (GET /api/layer2-segments). `networks` keep the array's own order, which
+    is the order a cluster's segments come back in. `free` is the number of
+    cluster slots left (None from a Segments Manager that does not report it)."""
+
+    storage_name: str = Field(min_length=1)
+    vendor: str
+    site: str
+    networks: list[Layer2Segment] = Field(default_factory=list)
+    free: int | None = None
+
+
+class Layer2AllocationRequest(BaseModel):
+    """Input to allocate_layer2_segments: attach `cluster` to the array.
+    Scoped like the Segments Manager's idempotency, (storage_name, cluster),
+    so a Temporal retry gets the first attempt's segments back. `site` and
+    `vendor` must be the array's own."""
+
+    cluster: str = Field(min_length=1)
+    site: str = Field(min_length=1)
+    vendor: str = Field(min_length=1)
+    storage_name: str = Field(min_length=1)
+
+
+class Layer2Allocation(BaseModel):
+    """A cluster's share of one array: one /24 per network of the array, on
+    that network's VLAN, in the array's network order."""
+
+    storage_name: str = Field(min_length=1)
+    vendor: str
+    site: str
+    cluster: str
+    segments: list[Layer2Segment] = Field(default_factory=list)
+
+
+class Layer2AllocationLookupRequest(BaseModel):
+    """Input to find_layer2_allocation: whose attachment, of which vendor."""
+
+    cluster: str = Field(min_length=1)
+    vendor: str = Field(min_length=1)
+
+
+class Layer2AllocationLookup(BaseModel):
+    """EVERY array of the vendor the Segments Manager lists the cluster on,
+    with the cluster's segments there. The workflow requires exactly one, the
+    one it asked for: an empty list and two arrays are both answers it must
+    see, never errors of the read."""
+
+    allocations: list[Layer2Allocation] = Field(default_factory=list)
+
+
+class CsiFolderRequest(Day2ClusterLocation):
+    """Input to read_csi_folder: which cluster's csi folder, on which branch
+    of the block sig."""
+
+    branch: str = Field(min_length=1)
+
+
+class CsiFolder(BaseModel):
+    """What the csi folder says: the storage array's name, taken from
+    csi.yaml's `extraValuesFile` (`values-<storage-name>.yaml`), with the file
+    and the commit it was read at."""
+
+    path: str
+    branch: str
+    revision: str
+    extra_values_file: str
+    storage_name: str = Field(min_length=1)
+
+
+class NncpTargetRequest(Day2ClusterLocation):
+    """Input to inspect_nncp_target: the cluster whose folder must exist in
+    the redbull sig."""
+
+
+class NncpTarget(BaseModel):
+    """The redbull sig as it stands for the cluster, read at `revision` of
+    its default branch. `deploy_config` is the first deploy config for
+    nncp-pf day2 would find for this cluster (None: its Application has no
+    chart to render yet, which the run reports as a warning, not a failure)."""
+
+    branch: str
+    revision: str
+    registering_folder: str
+    values_path: str
+    values_exists: bool
+    deploy_config: str | None = None
+    deploy_config_candidates: list[str] = Field(default_factory=list)
+
+
+class NncpSegment(BaseModel):
+    """One storage network as nncp-pf's values.yaml records it: `id` is the
+    VLAN, `ip` the cluster's /24 there WITHOUT its fourth octet (`10.1.2`):
+    the chart appends each node's own."""
+
+    id: int
+    ip: str = Field(min_length=1)
+
+
+class NncpValuesRequest(Day2ClusterLocation):
+    """Input to publish_nncp_values: the values the file must record.
+    `cluster_seg` is the cluster's layer 3 /24 without its fourth octet.
+    `cluster` and `storage_name` are for the commit message only."""
+
+    cluster: str = Field(min_length=1)
+    storage_name: str = Field(min_length=1)
+    cluster_seg: str = Field(min_length=1)
+    segments: list[NncpSegment] = Field(min_length=1)
+
+
+class NncpValuesPublication(BaseModel):
+    """The file as it now stands on the redbull sig's default branch.
+    `changed=False` (commit_sha None) means it already recorded exactly these
+    values: nothing was pushed."""
+
+    path: str
+    branch: str
+    changed: bool
+    commit_sha: str | None = None
+
+
+class AllocatedPflexSegment(BaseModel):
+    """One of the cluster's storage networks: the Segments Manager's pair,
+    and the `ip` written to values.yaml for it."""
+
+    vlan_id: int
+    segment: str
+    ip: str
+
+
+class AllocatePflexSegmentResult(BaseModel):
+    """What the run did, for the pipeline that started it.
+
+    `cluster_segment` is the cluster's layer 3 /24 and `cluster_seg` its
+    first three octets as written; `segments` the four storage networks in
+    the array's order. `changed=False` means values.yaml already recorded
+    exactly this (a re-run): nothing was pushed and `commit_sha` is None.
+    `warnings` are things a person should look at that do not make the run
+    wrong, e.g. no deploy config for nncp-pf in the redbull sig yet.
+    """
+
+    cluster: str
+    kind: str
+    site: str
+    env: str
+    mce: str
+    vendor: str
+    storage_name: str
+    cluster_segment: str
+    cluster_seg: str
+    segments: list[AllocatedPflexSegment]
+    csi_path: str
+    csi_branch: str
+    csi_revision: str
+    values_path: str
+    values_branch: str
+    changed: bool
+    commit_sha: str | None = None
+    warnings: list[str] = Field(default_factory=list)

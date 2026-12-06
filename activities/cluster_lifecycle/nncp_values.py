@@ -1,0 +1,204 @@
+"""The redbull sig's nncp-pf values, for allocate-pflex-segment: a cluster's storage networks in git.
+
+The `redbull` tenant deploys operator `nncp-pf` (the NodeNetworkConfigurationPolicy
+for a PowerFlex array's storage VLANs) to a cluster from
+`<cluster folder>/nncp-pf/values.yaml` in its day2 sig
+(`redbull/gitops-day2-prod/sigs/redbull`), the sibling of the csi folder the
+block sig added for the same cluster:
+
+    cluster_seg: "111.43.2"      the cluster's layer 3 /24, without its fourth octet
+    segments:
+      - id: 347                  a storage network's VLAN
+        ip: "10.1.2"             the cluster's /24 on it, without its fourth octet
+
+Plain parameters, no settings and no Temporal (CLAUDE.md §1); the git client is
+activities/git_repo.py, so the token is injected in memory only and scrubbed
+from every error. Pushed to the sig's DEFAULT branch, as provision-cluster
+pushes its day2 folders.
+
+What is this module's, not git's:
+  * the cluster must already be REGISTERED in the sig: a folder is a
+    registration, and registering is not this workflow's. `inspect` refuses
+    before anything is allocated; `publish` checks again in the clone it pushes
+    from, so a folder removed in between creates nothing.
+  * "already done" is judged on what the file MEANS: `cluster_seg` and each
+    segment's `id` and `ip` equal the request's. Other keys and comments a
+    person added are left alone, and then nothing is pushed. Anything else —
+    other values, a key written twice, a file that is not one mapping — is
+    NncpValuesConflictError: the file is never overwritten.
+  * ONE clone per attempt holds the checks and the push. A push the remote
+    rejects is the retryable ValuesRepoGitError; the retry re-clones and meets
+    its own file as "already so" when the push had landed after all.
+"""
+
+from __future__ import annotations
+
+import re
+
+from activities import day1_repo, git_repo
+from activities.cluster_lifecycle import sig_tree
+from shared import day2_paths
+from shared.exceptions import NncpClusterFolderMissingError, NncpValuesConflictError, NncpValuesInvalidError
+from shared.models.segment_lifecycle import (
+    NncpSegment,
+    NncpTarget,
+    NncpTargetRequest,
+    NncpValuesPublication,
+    NncpValuesRequest,
+)
+
+# Who the commit is by. Hard-coded, like every writer's identity: it identifies
+# the writer, so it must not vary per environment.
+NNCP_AUTHOR = git_repo.GitIdentity(
+    name="allocate-pflex-segment-workflow", email="allocate-pflex-segment-workflow@redbull.local"
+)
+
+CLUSTER_SEG_KEY = "cluster_seg"
+SEGMENTS_KEY = "segments"
+# The first three octets of an IPv4 /24, as written: `10.1.2`.
+_THREE_OCTETS = re.compile(r"^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){2}$")
+_SHOWN = 120
+
+
+def _shown(value: object) -> str:
+    """A value of the existing file, for a message: its repr, cut."""
+    text = repr(value)
+    return text if len(text) <= _SHOWN else f"{text[:_SHOWN]}…"
+
+
+def values_problem(cluster_seg: str, segments: list[NncpSegment]) -> str | None:
+    """Why these are not values this module writes, or None. They are written
+    into YAML by hand (render), so each is held to its exact shape first."""
+    if not _THREE_OCTETS.fullmatch(cluster_seg):
+        return f"cluster_seg {_shown(cluster_seg)} is not the first three octets of an IPv4 /24"
+    if not segments:
+        return "no storage network to write"
+    for segment in segments:
+        if isinstance(segment.id, bool) or not 1 <= segment.id <= 4094:
+            return f"segment id {_shown(segment.id)} is not a VLAN (1-4094)"
+        if not _THREE_OCTETS.fullmatch(segment.ip):
+            return f"segment ip {_shown(segment.ip)} is not the first three octets of an IPv4 /24"
+    if len({segment.id for segment in segments}) != len(segments):
+        return "two storage networks carry the same VLAN"
+    return None
+
+
+def render(cluster_seg: str, segments: list[NncpSegment]) -> str:
+    """values.yaml's text. Written out by hand so the strings stay QUOTED: a
+    YAML dumper would write `ip: 10.1.2` bare, and a reader would have to know
+    it is not a number."""
+    lines = [f'{CLUSTER_SEG_KEY}: "{cluster_seg}"', f"{SEGMENTS_KEY}:"]
+    for segment in segments:
+        lines += [f"  - id: {segment.id}", f'    ip: "{segment.ip}"']
+    return "\n".join(lines) + "\n"
+
+
+def difference(text: str, cluster_seg: str, segments: list[NncpSegment], where: str) -> str | None:
+    """Why the existing file does not record these values, or None when it does.
+
+    Compared on the keys this workflow owns only: `cluster_seg`, and each
+    entry of `segments` by its `id` and `ip`, in order. Any other key is the
+    file's own business. The YAML parser's words are not carried."""
+    document, problems = day1_repo.load_yaml(text, where)
+    if not isinstance(document, dict):
+        return "it is not one YAML mapping"
+    for key in (CLUSTER_SEG_KEY, SEGMENTS_KEY, "id", "ip"):
+        if any(f"key {key!r} is written twice" in problem for problem in problems):
+            return f"it writes `{key}` twice"
+    if document.get(CLUSTER_SEG_KEY) != cluster_seg:
+        return f"its {CLUSTER_SEG_KEY} is {_shown(document.get(CLUSTER_SEG_KEY))}, the cluster's is {cluster_seg!r}"
+    found = document.get(SEGMENTS_KEY)
+    if not isinstance(found, list):
+        return f"its {SEGMENTS_KEY} is not a list"
+    wanted = [(segment.id, segment.ip) for segment in segments]
+    recorded = []
+    for entry in found:
+        if not isinstance(entry, dict):
+            return f"its {SEGMENTS_KEY} holds an entry that is not an id/ip pair"
+        vlan, ip = entry.get("id"), entry.get("ip")
+        recorded.append((vlan if isinstance(vlan, int) and not isinstance(vlan, bool) else _shown(vlan), ip))
+    if recorded != wanted:
+        return (
+            f"its {SEGMENTS_KEY} are {_shown(recorded)}, "
+            f"the allocation's are {_shown(wanted)}"
+        )
+    return None
+
+
+def _missing_folder(folder: str, kind: str, branch: str) -> NncpClusterFolderMissingError:
+    what = "the MCE's own folder" if kind == day2_paths.KIND_MCE else "the cluster's folder"
+    return NncpClusterFolderMissingError(
+        f"the {day2_paths.REDBULL_SIG} sig has no {folder} on its default branch {branch!r} ({what}): the cluster "
+        f"is not registered there, and allocate-pflex-segment does not register one — create the folder in the "
+        f"{day2_paths.REDBULL_SIG} sig, then run again"
+    )
+
+
+async def inspect(*, repo_url: str, token: str, request: NncpTargetRequest) -> NncpTarget:
+    """The redbull sig as it stands for the cluster; NncpClusterFolderMissingError when it is not registered."""
+    parts = sig_tree.location(request)
+    repo = f"{day2_paths.REDBULL_SIG} sig"
+    branch = await git_repo.default_branch(repo_url=repo_url, token=token, repo=repo)
+    folder = day2_paths.registering_folder(**parts)
+    values_path = day2_paths.nncp_values_path(**parts)
+    candidates = day2_paths.nncp_deploy_config_paths(**parts)
+    async with git_repo.snapshot(
+        repo_url=repo_url, token=token, repo=repo, branch=branch,
+        missing_message=f"the {repo}'s default branch {branch!r} vanished between ls-remote and the read",
+    ) as sig:
+        if not sig_tree.is_dir(sig.path, folder):
+            raise _missing_folder(folder, request.kind, branch)
+        return NncpTarget(
+            branch=branch, revision=sig.revision, registering_folder=folder, values_path=values_path,
+            values_exists=sig_tree.is_file(sig.path, values_path),
+            deploy_config=next((path for path in candidates if sig_tree.is_file(sig.path, path)), None),
+            deploy_config_candidates=candidates,
+        )
+
+
+async def publish(*, repo_url: str, token: str, request: NncpValuesRequest) -> NncpValuesPublication:
+    """The cluster's nncp-pf/values.yaml on the redbull sig's default branch: written, or already recording this."""
+    parts = sig_tree.location(request)
+    problem = values_problem(request.cluster_seg, request.segments)
+    if problem is not None:
+        raise NncpValuesInvalidError(f"nncp-pf values for {request.cluster[:100]!r} cannot be written: {problem}")
+    repo = f"{day2_paths.REDBULL_SIG} sig"
+    folder = day2_paths.registering_folder(**parts)
+    path = day2_paths.nncp_values_path(**parts)
+    branch = await git_repo.default_branch(repo_url=repo_url, token=token, repo=repo)
+    async with git_repo.fresh_clone(
+        repo_url=repo_url, token=token, repo=repo, prefix="nncp-pf-", branch=branch,
+        missing_message=f"the {repo}'s default branch {branch!r} vanished between ls-remote and the clone",
+    ) as sig:
+        where = f"{path} in the {repo}"
+        if not sig_tree.is_dir(sig.path, folder):
+            raise _missing_folder(folder, request.kind, branch)
+        link = sig_tree.link_in(sig.path, path)
+        if link is not None:
+            raise NncpValuesConflictError(f"{where}: `{link}` is a symbolic link — nothing is written through one")
+        target = sig.path / path
+        if target.exists():
+            if not target.is_file() or target.stat().st_size > sig_tree.MAX_FILE_BYTES:
+                raise NncpValuesConflictError(f"{where} exists and is not a values file this workflow can compare")
+            try:
+                existing = target.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                raise NncpValuesConflictError(f"{where} exists and is not UTF-8 text") from None
+            reason = difference(existing, request.cluster_seg, request.segments, path)
+            if reason is not None:
+                raise NncpValuesConflictError(
+                    f"{where} already exists and does not record this allocation: {reason}. Nothing was pushed — "
+                    "the file is never overwritten; correct or remove it there, then run again"
+                )
+            return NncpValuesPublication(path=path, branch=branch, changed=False, commit_sha=None)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render(request.cluster_seg, request.segments), encoding="utf-8")
+        sha = await sig.commit_and_push(
+            paths=[path],
+            message=(
+                f"chore: nncp-pf storage networks of {request.cluster} on {request.storage_name} "
+                "[allocate-pflex-segment-workflow]"
+            ),
+            author=NNCP_AUTHOR,
+        )
+        return NncpValuesPublication(path=path, branch=branch, changed=True, commit_sha=sha)
