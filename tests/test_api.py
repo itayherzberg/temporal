@@ -373,7 +373,7 @@ def test_pflex_starts_on_the_clusters_id_and_carries_the_paths_parts(make_client
     response = make_client(fake).post(_PFLEX, json=_PFLEX_BODY)
 
     assert response.status_code == 202
-    # The cluster as the Segments Manager names it: the folder without ocp4-.
+    # The run carries the day2 folder name without ocp4- (the workflow prefixes it for the Segments Manager).
     assert response.json() == {"workflow_id": "allocate-pflex-segment-prod-herzi-site1", "run_id": "run-1"}
     (run_args,) = fake.args
     assert isinstance(run_args, AllocatePflexSegmentRunArgs)

@@ -12,9 +12,11 @@ the array csi.yaml points at (the Segments Manager's storage arrays) and writes
 starts it from a feature branch and reads the result.
 
 The csi path is parsed ONCE at the API edge (shared/day2_paths.py) and the run
-carries its parts. The cluster's layer 3 segment is looked up as `ocp4-` + its
-day2 folder name without the prefix (the Segments Manager records it so); its
-attachment to the array uses the name without `ocp4-`. Hosted cluster and MCE alike.
+carries its parts. The Segments Manager knows the cluster as `ocp4-` + its day2
+folder name without the prefix — its layer 3 segment (as provision-cluster
+allocates an HC segment) and its attachment to the array alike; the run's own
+name, its workflow id and every git path stay without it. Hosted cluster and
+MCE alike.
 
 Shape of the run. Whatever can refuse it without the allocation comes first:
 
@@ -208,11 +210,14 @@ class AllocatePflexSegmentWorkflow:
             retry_policy=_RETRY_POLICY,
         )
 
-        # Step 3 — the cluster's layer 3 segment, the Segments Manager's. It is
-        # recorded WITH `ocp4-` (as provision-cluster allocates an HC segment),
-        # so it is looked up in that spelling only.
+        # Every Segments Manager call (steps 3, 5, 6) names the cluster WITH
+        # `ocp4-`, as it records a layer 3 segment (provision-cluster allocates
+        # HC with the day1 file stem) — the layer 2 attachment in that same
+        # spelling, and only that one.
+        sm_cluster = f"{CLUSTER_PREFIX}{cluster}"
+
+        # Step 3 — the cluster's layer 3 segment, the Segments Manager's.
         self._phase = "resolving-cluster-segment"
-        layer3_name = f"{CLUSTER_PREFIX}{cluster}"
         segment_type = layer2_values.segment_type_of(request.kind)
         if segment_type is None:
             # Unreachable through the router, and the limb refused such a kind
@@ -223,14 +228,14 @@ class AllocatePflexSegmentWorkflow:
             )
         layer3 = await workflow.execute_activity(
             find_cluster_allocation,
-            ClusterAllocationLookupRequest(cluster=layer3_name, type=segment_type),
+            ClusterAllocationLookupRequest(cluster=sm_cluster, type=segment_type),
             task_queue=SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
             start_to_close_timeout=_SEGMENTS_MANAGER_TIMEOUT,
             retry_policy=_RETRY_POLICY,
         )
         if not layer3.found or layer3.entry is None:
             raise ApplicationError(
-                f"The Segments Manager holds no {segment_type.value} segment for cluster {layer3_name!r} "
+                f"The Segments Manager holds no {segment_type.value} segment for cluster {sm_cluster!r} "
                 "(looked up WITH the `ocp4-` prefix): its layer 3 segment is nncp-pf's cluster_seg, so it "
                 "must be allocated under that name first. Nothing was allocated or written",
                 type=ClusterSegmentNotFoundError.__name__,
@@ -268,12 +273,13 @@ class AllocatePflexSegmentWorkflow:
                 type=Layer2ArrayMismatchError.__name__,
             )
 
-        # Step 5 — attach the cluster (idempotent per array and cluster).
+        # Step 5 — attach the cluster (idempotent per array and cluster), under
+        # its Segments Manager name.
         self._phase = "allocating-layer2-segments"
         allocation = await workflow.execute_activity(
             allocate_layer2_segments,
             Layer2AllocationRequest(
-                cluster=cluster, site=array.site, vendor=POWERFLEX_VENDOR, storage_name=array.storage_name
+                cluster=sm_cluster, site=array.site, vendor=POWERFLEX_VENDOR, storage_name=array.storage_name
             ),
             task_queue=SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
             start_to_close_timeout=_SEGMENTS_MANAGER_TIMEOUT,
@@ -286,7 +292,7 @@ class AllocatePflexSegmentWorkflow:
         self._phase = "verifying-allocation"
         lookup = await workflow.execute_activity(
             find_layer2_allocation,
-            Layer2AllocationLookupRequest(cluster=cluster, vendor=POWERFLEX_VENDOR),
+            Layer2AllocationLookupRequest(cluster=sm_cluster, vendor=POWERFLEX_VENDOR),
             task_queue=SEGMENT_LIFECYCLE_ACTIVITY_QUEUE,
             start_to_close_timeout=_SEGMENTS_MANAGER_TIMEOUT,
             retry_policy=_RETRY_POLICY,
@@ -295,7 +301,7 @@ class AllocatePflexSegmentWorkflow:
         written = layer2_values.nncp_segments(allocation.segments)
         if mismatches or written is None:
             raise ApplicationError(
-                f"Allocation of cluster {cluster!r} on storage array {array.storage_name!r} did not verify: "
+                f"Allocation of cluster {sm_cluster!r} on storage array {array.storage_name!r} did not verify: "
                 + "; ".join(mismatches or ["a segment is not an IPv4 /24"])
                 + ". Nothing was written to git",
                 type=AllocationNotConfirmed.__name__,

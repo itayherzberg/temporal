@@ -1140,8 +1140,9 @@ segments:
 ```
 
 `id` is a network's VLAN, `ip` its /24; every address is three octets on purpose.
-The cluster's layer 3 segment is looked up **with** `ocp4-` (as the Segments
-Manager records it); its array attachment uses the name without it. A
+The Segments Manager knows the cluster **with** `ocp4-` — its layer 3 segment
+and its array attachment alike (`ocp4-prod-herzi-site1`); the run's own name,
+its workflow id and the git paths stay without it. A
 values.yaml that already records these values is success with nothing pushed
 (`changed: false`); one that records others fails the run, nothing overwritten.
 The result — the array, `cluster_seg`, the four segments, the commit, any

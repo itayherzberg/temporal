@@ -127,9 +127,10 @@
           <div class="calls">
             <div class="call sm"><span class="verb">GET</span><span class="path">/api/segments?status=Allocated&amp;type=… <em>· public GET · matched on the exact cluster name</em></span></div>
           </div>
-          <p class="note"><b>The layer 3 segment is looked up WITH <code>ocp4-</code></b>, for a hosted cluster and an
-          MCE alike (<code>ocp4-prod-herzi-site1</code>), as the Segments Manager records it; only that spelling.
-          The array attachment uses the name without it (<code>prod-herzi-site1</code>).</p>
+          <p class="note"><b>Every Segments Manager call names the cluster WITH <code>ocp4-</code></b>, for a hosted
+          cluster and an MCE alike (<code>ocp4-prod-herzi-site1</code>): this lookup, the array attachment and its
+          read-back; only that spelling. The run's own name, its workflow id and the git paths stay without it
+          (<code>prod-herzi-site1</code>).</p>
         </div>
       </div>
 
@@ -160,7 +161,7 @@
           <p>Attaches the cluster to the array: the Segments Manager hands it one /24 out of each of the array's
           four networks. Idempotent there per (array, cluster): a retry or a whole re-run gets the same four.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">POST</span><span class="path">/api/layer2-segments/allocate <em>· Bearer · { cluster_name, site, vendor, storage_name }</em></span></div>
+            <div class="call sm"><span class="verb">POST</span><span class="path">/api/layer2-segments/allocate <em>· Bearer · { cluster_name: ocp4-&lt;cluster&gt;, site, vendor, storage_name }</em></span></div>
           </div>
           <p class="note">Three of its status codes each mean two things, told apart by a second <b>read</b>, never
           by the message: a <b>409</b> is the cluster on another PowerFlex array (permanent) or two allocations at
@@ -180,7 +181,7 @@
           <b>one</b> PowerFlex array, the one asked for, with the same segments the allocation returned, one /24 per
           network of the array. Anything else is <code>AllocationNotConfirmed</code>, and nothing is written.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">GET</span><span class="path">/api/layer2-segments?cluster_name=…&amp;vendor=PowerFlex <em>· public GET</em></span></div>
+            <div class="call sm"><span class="verb">GET</span><span class="path">/api/layer2-segments?cluster_name=ocp4-…&amp;vendor=PowerFlex <em>· public GET</em></span></div>
           </div>
         </div>
       </div>
@@ -409,7 +410,7 @@ segments:
         <thead><tr><th>Where</th><th>What</th><th>Without it</th></tr></thead>
         <tbody>
           <tr><td class="k">Segments Manager</td><td class="muted">The layer 2 routes; the storage array, created under the name csi.yaml points at, PowerFlex, at the cluster's site</td><td class="muted">waits (no routes) · <code>Layer2ArrayNotFoundError</code> / <code>Layer2ArrayMismatchError</code></td></tr>
-          <tr><td class="k">Segments Manager</td><td class="muted">The cluster's layer 3 segment (<code>HC</code> or <code>MCE</code>), held under its name without <code>ocp4-</code></td><td class="muted"><code>ClusterSegmentNotFoundError</code></td></tr>
+          <tr><td class="k">Segments Manager</td><td class="muted">The cluster's layer 3 segment (<code>HC</code> or <code>MCE</code>), held under its name with <code>ocp4-</code></td><td class="muted"><code>ClusterSegmentNotFoundError</code></td></tr>
           <tr><td class="k">block sig</td><td class="muted">The branch, with <code>csi/csi.yaml</code> naming <code>extraValuesFile: values-&lt;storage-name&gt;.yaml</code></td><td class="muted"><code>ValuesBranchNotFoundError</code> · <code>CsiFileNotFoundError</code> · <code>CsiStorageNameError</code></td></tr>
           <tr><td class="k">redbull sig</td><td class="muted">The cluster's folder (an MCE: the MCE's folder) on the default branch</td><td class="muted"><code>NncpClusterFolderMissingError</code></td></tr>
           <tr><td class="k">redbull sig</td><td class="muted">A deploy config for nncp-pf (<code>operators/nncp-pf/nncp-pf.yaml</code>)</td><td class="muted">completes, with a warning</td></tr>

@@ -97,7 +97,7 @@ _ACTIVITIES = (
 )
 
 
-def _allocation(cluster: str = CLUSTER, **changes) -> Layer2Allocation:
+def _allocation(cluster: str = f"ocp4-{CLUSTER}", **changes) -> Layer2Allocation:
     fields = {"storage_name": STORAGE, "vendor": "PowerFlex", "site": SITE, "cluster": cluster, "segments": SEGMENTS}
     return Layer2Allocation(**{**fields, **changes})
 
@@ -287,15 +287,18 @@ class TestTheWholeRun:
         location = {"site": SITE, "env": "prod", "kind": "hosted", "mce": MCE_FOLDER, "cluster_folder": CLUSTER_FOLDER}
         assert calls["read_csi_folder"] == [CsiFolderRequest(**location, branch=BRANCH)]
         assert calls["inspect_nncp_target"] == [NncpTargetRequest(**location)]
-        # The layer 3 segment is looked up WITH ocp4-, as an HC segment; the array without it.
+        # Every Segments Manager call names the cluster WITH ocp4- — its layer 3 segment (as an HC
+        # segment) and its attachment to the array alike; git keeps the day2 folder name.
         assert calls["find_cluster_allocation"] == [
             ClusterAllocationLookupRequest(cluster=f"ocp4-{CLUSTER}", type=SegmentType.HC)
         ]
         assert calls["get_layer2_array"] == [STORAGE]
         assert calls["allocate_layer2_segments"] == [
-            Layer2AllocationRequest(cluster=CLUSTER, site=SITE, vendor="PowerFlex", storage_name=STORAGE)
+            Layer2AllocationRequest(cluster=f"ocp4-{CLUSTER}", site=SITE, vendor="PowerFlex", storage_name=STORAGE)
         ]
-        assert calls["find_layer2_allocation"] == [Layer2AllocationLookupRequest(cluster=CLUSTER, vendor="PowerFlex")]
+        assert calls["find_layer2_allocation"] == [
+            Layer2AllocationLookupRequest(cluster=f"ocp4-{CLUSTER}", vendor="PowerFlex")
+        ]
         assert calls["publish_nncp_values"] == [NncpValuesRequest(
             **location, cluster=CLUSTER, storage_name=STORAGE, cluster_seg="111.43.2", segments=WRITTEN,
         )]
@@ -306,7 +309,8 @@ class TestTheWholeRun:
         assert calls["find_cluster_allocation"] == [
             ClusterAllocationLookupRequest(cluster=f"ocp4-{MCE_CLUSTER}", type=SegmentType.MCE)
         ]
-        assert calls["allocate_layer2_segments"][0].cluster == MCE_CLUSTER
+        assert calls["allocate_layer2_segments"][0].cluster == f"ocp4-{MCE_CLUSTER}"
+        assert calls["find_layer2_allocation"][0].cluster == f"ocp4-{MCE_CLUSTER}"
         assert calls["read_csi_folder"][0].cluster_folder is None and calls["read_csi_folder"][0].kind == "mce"
         assert (result.cluster, result.kind, result.mce) == (MCE_CLUSTER, "mce", MCE_FOLDER)
         assert result.csi_path == f"{IN_CLUSTER_FOLDER}/csi/csi.yaml"

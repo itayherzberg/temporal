@@ -2018,13 +2018,19 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **Constants, never inputs**: the sigs (`block` read, `redbull` written), the operator folders
     (`csi`, `nncp-pf`), the vendor. The API has no auth (§9) and the run ends in a push to a
     default branch, so nothing a caller sends chooses a repo, a folder or an array's vendor.
-  - **The layer 3 segment is looked up WITH `ocp4-`; the array attachment WITHOUT it**, hosted
-    cluster and MCE alike. The run carries the day2 folder name without `ocp4-` (the workflow id,
-    the layer 2 calls); step 3 alone (`resolving-cluster-segment`) prefixes it, because the
-    Segments Manager records layer 3 segments that way (provision-cluster allocates `HC` with the
-    day1 file stem). Changed 2026-12-06 (the operator), after the first air-gap run failed there
-    with `ClusterSegmentNotFoundError` — it had been "Without ocp4- only" for both. Only an
-    activity's input changed, so no `workflow.patched()`. Never look up both spellings.
+  - **Every Segments Manager call names the cluster WITH `ocp4-`** — the layer 3 lookup, the
+    array attachment's POST and its read-back — hosted cluster and MCE alike (`sm_cluster` in the
+    workflow). The run carries the day2 folder name without `ocp4-` (the workflow id, the git
+    paths, the result's `cluster`), because the Segments Manager records layer 3 segments with it
+    (provision-cluster allocates `HC` with the day1 file stem) and a cluster is ONE name there.
+    The layer 3 lookup changed 2026-12-06, after the first air-gap run failed with
+    `ClusterSegmentNotFoundError`; the layer 2 calls 2026-12-07 (the operator: the attachment was
+    created without the prefix) — it had been "Without ocp4- only" for both. An attachment made
+    under the bare name before is NOT found or moved by the run: a re-run attaches `ocp4-<name>`
+    as a second cluster on the array, and a nncp-pf values.yaml already pushed from the bare one
+    conflicts (`NncpValuesConflictError`) unless the new /24s are the same — so release the bare
+    attachment in the Segments Manager by hand FIRST. Only activities' inputs changed, so no `workflow.patched()`. Never look up both
+    spellings.
   - **`cluster_seg` comes from the Segments Manager**, not from day1 (the day2 chain has no
     `chartParameters`, and day1 holds no network for an MCE): the cluster's layer 3 allocation of
     its kind's type, through the existing `find_cluster_allocation`, which must be a /24 at the
