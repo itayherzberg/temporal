@@ -48,6 +48,7 @@ from activities.cluster_upgrade.activities import read_hosted_cluster, sync_argo
 from activities.server_lifecycle.activities import (
     acquire_servers,
     allocate_server,
+    check_bmc_credentials,
     check_hosted_node,
     check_infra_env,
     clean_up_agent_machines,
@@ -120,6 +121,7 @@ async def main() -> None:
             publish_infra_env_boot,
             read_kubevirt_bmc_config,
             unregister_pxe_boot,
+            check_bmc_credentials,
             create_bmc_secret,
             create_baremetal_host,
             create_nmstate_config,

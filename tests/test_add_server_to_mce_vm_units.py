@@ -344,8 +344,8 @@ class TestTheWorkerAnswersBeforeAnyVmIsMade:
             assert key in str(refused.value)
         assert "no VM was created" in str(refused.value)
 
-    def test_the_secret_takes_the_kubevirt_pair(self):
-        assert activities._bmc_credentials(KUBEVIRT_BMC_VENDOR) == (
+    async def test_the_secret_takes_the_kubevirt_pair(self):
+        assert await activities._bmc_credentials(KUBEVIRT_BMC_VENDOR, "ocp-c200-kv32-five-k7q2m9xd") == (
             activities._settings.kubevirt_bmc_username,
             activities._settings.kubevirt_bmc_password,
         )

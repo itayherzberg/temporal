@@ -52,6 +52,7 @@ from shared.models.server_lifecycle import (
     AgentRef,
     AgentState,
     AllocateServerRequest,
+    BmcCredentialsCheck,
     BmcEndpoint,
     BmcSecretRef,
     BmhRef,
@@ -206,9 +207,23 @@ def ucs_server(
 
 
 def standalone_server(server_id: str = "srv_standalone") -> AcquiredServer:
-    """A STANDALONE Redfish machine: server-scan names no BMC driver for it (bmc_vendor null)."""
+    """A STANDALONE Redfish machine as a limb predating STANDALONE reports it (bmc_vendor null)."""
     return bondable_server(server_id, name="ocp-standalone-0001").model_copy(
         update={"vendor": "standalone", "source_provider": "REDFISH_STANDALONE", "bmc_vendor": None}
+    )
+
+
+def standalone_ipmi_server(server_id: str = "srv_sa", name: str = "ocp-c200-mtl-five-SA0001") -> AcquiredServer:
+    """A STANDALONE machine as the limb names it since 2026-12-07: driven over IPMI."""
+    return bondable_server(server_id, name=name, mac_prefix="3c:ec:ef:00:00").model_copy(
+        update={
+            "vendor": "standalone",
+            "source_provider": "REDFISH_STANDALONE",
+            "bmc_vendor": "STANDALONE",
+            # Its Redfish port and path, which IPMI ignores.
+            "bmc": BmcEndpoint(host="10.11.3.41", host_is_ip=True, scheme="redfish", port=8443,
+                               path="/redfish/v1/Systems/1"),
+        }
     )
 
 
@@ -253,8 +268,12 @@ def make_mock_activities(
     probe_gate: asyncio.Event | None = None,
     maintenance_error: Exception | None = None,
     maintenance_gone: bool = False,
+    no_bmc_login: set[str] | None = None,
 ):
     """Build the full mock activity set + a call recorder.
+
+    `check_bmc_credentials` finds a login for every server but those named in
+    `no_bmc_login` (a STANDALONE server with no entry in the standalone Secret).
 
     `get_baremetal_host` serves two callers and this mock answers as the real
     cluster would: BEFORE the BareMetalHost is created it reports whether that
@@ -351,6 +370,7 @@ def make_mock_activities(
             "replace_conflicting_nmstate_config",
             "lookup_server_membership",
             "put_server_in_maintenance",
+            "check_bmc_credentials",
             # Activity names in call order, for the ones whose ORDER matters.
             "order",
         )
@@ -526,6 +546,18 @@ def make_mock_activities(
             image_created_at="2026-10-19T10:00:05Z",
             superseded=boot_superseded,
         )
+
+    @activity.defn
+    async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+        calls["check_bmc_credentials"].append(request)
+        calls["order"].append("check_bmc_credentials")
+        if request.server_name in (no_bmc_login or set()):
+            return BmcCredentialsCheck(
+                configured=False,
+                detail=f"add the keys {request.server_name.lower()}.username and "
+                f"{request.server_name.lower()}.password to the standalone Secret",
+            )
+        return BmcCredentialsCheck(configured=True)
 
     @activity.defn
     async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
@@ -729,6 +761,7 @@ def make_mock_activities(
         allocate_server,
         lookup_install_candidate,
         replace_conflicting_nmstate_config,
+        check_bmc_credentials,
         create_bmc_secret,
         create_baremetal_host,
         create_nmstate_config,
@@ -1188,10 +1221,10 @@ async def test_an_unusable_allocated_server_is_given_back_and_fails_the_run():
     assert calls["order"][-1] == "release_server"
 
 
-async def test_a_standalone_server_is_refused_rather_than_guessed():
-    # server-scan reports bmc_vendor: null for STANDALONE on purpose — the
-    # driver is the caller's decision, and an IPMI fallback would be silently
-    # wrong for a Redfish-only BMC.
+async def test_a_null_bmc_vendor_is_refused_rather_than_guessed():
+    # server-scan reports bmc_vendor: null for STANDALONE and KubeVirt; the limb
+    # names STANDALONE since 2026-12-07, so null reaches the run only from a
+    # limb predating it (or for a VM) — and the run still guesses nothing.
     standalone = bondable_server().model_copy(
         update={"vendor": "standalone", "source_provider": "REDFISH_STANDALONE",
                 "bmc_vendor": None}
@@ -1203,6 +1236,46 @@ async def test_a_standalone_server_is_refused_rather_than_guessed():
 
     assert _application_error(excinfo.value).type == "UnknownBmcVendorError"
     assert calls["create_bmc_secret"] == []
+
+
+class TestStandaloneServersOverIpmi:
+    """A STANDALONE machine is installed like a UCS blade (2026-12-07): IPMI, PXE boot."""
+
+    async def test_it_is_installed_over_ipmi_through_the_pxe_vm(self) -> None:
+        server = standalone_ipmi_server()
+        calls, segment_acts, server_acts = make_mock_activities(candidates=[server])
+        async with _Harness(segment_acts, server_acts) as client:
+            result = await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        assert result.bmc_vendor == "STANDALONE"
+        # IPMI's own port, not the Redfish 8443 server-scan collected it on.
+        assert result.bmc_address == "ipmi://10.11.3.41:623"
+        assert result.pxe_registered is True
+        assert calls["register_pxe_boot"][0].macs == [result.boot_mac]
+        order = calls["order"]
+        # The login is checked before anything is written: then the IPMI order.
+        assert order.index("check_bmc_credentials") < order.index("replace_conflicting_nmstate_config")
+        assert order.index("check_bmc_credentials") < order.index("register_pxe_boot")
+        assert order.index("create_nmstate_config") < order.index("create_bmc_secret")
+
+    async def test_no_login_of_its_own_gives_the_lock_back_with_nothing_written(self) -> None:
+        server = standalone_ipmi_server()
+        calls, segment_acts, server_acts = make_mock_activities(
+            candidates=[server], no_bmc_login={server.name}
+        )
+        async with _Harness(segment_acts, server_acts) as client:
+            with pytest.raises(WorkflowFailureError) as excinfo:
+                await _execute(client, AddServerToMceRunArgs(input=INPUT))
+
+        error = _application_error(excinfo.value)
+        assert error.type == "BmcCredentialsMissingError"
+        assert f"server-scan allocated {server.name}" in error.message
+        assert f"{server.name.lower()}.password" in error.message
+        assert "Its lock was given back" in error.message
+        assert [r.server_id for r in calls["release_server"]] == [server.id]
+        for written in ("replace_conflicting_nmstate_config", "register_pxe_boot",
+                        "create_nmstate_config", "create_bmc_secret", "create_baremetal_host"):
+            assert calls[written] == [], written
 
 
 async def test_a_rerun_over_existing_resources_succeeds_and_reports_no_change():

@@ -13,6 +13,8 @@ parameters, which is what makes them testable without a Temporal environment:
   * cluster_api.py    — every call to the target cluster's Kubernetes API,
                         including the idempotency rule and error classification.
   * bmh_resources.py  — the three resource BODIES, as pure functions.
+  * bmc_credentials.py — a STANDALONE server's own BMC login, from the
+                        Secret mounted at STANDALONE_BMC_CREDENTIALS_DIR.
   * hosted_resources.py — what uninstall-server-from-hc reads off CAPI Machines,
                         AgentMachines and HostedClusters, as pure functions.
   * hosted_cluster_api.py — the one read of a HOSTED cluster's own API server
@@ -27,7 +29,8 @@ import, so a missing key crash-loops the worker instead of failing a run) and
 
 BMC credentials are the one thing server-scan never returns — it holds inventory
 data only — so they come from this deployment's own Secret, per vendor, exactly
-as the operator's did.
+as the operator's did; a STANDALONE server's, which are its own, from a second
+Secret mounted as files, one entry per server.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from datetime import UTC, datetime, timedelta
 from temporalio import activity
 
 from activities.server_lifecycle import (
+    bmc_credentials,
     cluster_api,
     hosted_cluster_api,
     hosted_resources,
@@ -117,6 +121,7 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
     BmhResourceRequest,
@@ -191,8 +196,29 @@ _TEARDOWN_GONE_TIMEOUT = 30.0
 _TEARDOWN_POLL_SECONDS = 3.0
 
 
-def _bmc_credentials(bmc_vendor: str) -> tuple[str, str]:
-    """This worker's configured BMC credentials for one vendor."""
+async def _bmc_credentials(bmc_vendor: str, server_name: str) -> tuple[str, str]:
+    """This worker's BMC login for one server: its vendor's pair, or a STANDALONE server's own."""
+    if bmc_vendor.upper() == "STANDALONE":
+        # Read per call (the mount changes under the pod), off the event loop.
+        login = await asyncio.to_thread(
+            bmc_credentials.read_server_login,
+            _settings.standalone_bmc_credentials_dir,
+            server_name,
+        )
+        if login is None:
+            username_key, password_key = bmc_credentials.entry_keys(server_name)
+            where = (
+                f"the Secret mounted at {_settings.standalone_bmc_credentials_dir}"
+                if _settings.standalone_bmc_credentials_dir
+                else "a Secret mounted at STANDALONE_BMC_CREDENTIALS_DIR (none is configured "
+                "on this worker: the chart's standaloneBmc.credentialsSecret)"
+            )
+            raise BmcCredentialsMissingError(
+                f"No BMC credentials for STANDALONE server {server_name}: every "
+                f"STANDALONE machine has its own login — add the keys {username_key} "
+                f"and {password_key} to {where}"
+            )
+        return login
     credentials = {
         "HP": (_settings.hp_bmc_username, _settings.hp_bmc_password),
         "DELL": (_settings.dell_bmc_username, _settings.dell_bmc_password),
@@ -884,10 +910,21 @@ async def publish_infra_env_boot(request: InfraEnvBootRequest) -> InfraEnvBootSt
 
 
 @activity.defn
+async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+    """Whether create_bmc_secret will find a login for this server's BMC — observe-only."""
+    try:
+        await _bmc_credentials(request.bmc_vendor, request.server_name)
+    except BmcCredentialsMissingError as err:
+        activity.logger.warning("No BMC login for %s: %s", request.server_name, err)
+        return BmcCredentialsCheck(configured=False, detail=str(err))
+    return BmcCredentialsCheck(configured=True)
+
+
+@activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     """Create the BMC credentials Secret (`{vendor}-cred-{server}`)."""
     _log_waived(request)
-    username, password = _bmc_credentials(request.bmc_vendor)
+    username, password = await _bmc_credentials(request.bmc_vendor, request.server_name)
     return _log_outcome(
         await cluster_api.create_secret_if_absent(
             request.namespace, build_bmc_secret(request, username, password)

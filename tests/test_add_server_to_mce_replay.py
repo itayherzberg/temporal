@@ -64,6 +64,7 @@ from temporalio.worker import Replayer
 from shared.consts import ADD_SERVER_TO_MCE_WORKFLOW_QUEUE
 from shared.exceptions import (
     AgentNeverAppearedError,
+    BmcCredentialsMissingError,
     BmhConflictError,
     BmhDeletionTimeoutError,
     InfraEnvAgentLabelsError,
@@ -89,6 +90,7 @@ from tests.test_add_server_to_mce_workflow import (
     make_mock_activities,
     one_nic_up_server,
     scan_record,
+    standalone_ipmi_server,
     standalone_server,
     ucs_server,
 )
@@ -269,6 +271,21 @@ SCENARIOS: dict[str, Callable[[], Scenario]] = {
             "candidates": [bondable_server().model_copy(update={"health_overall": "WARNING"})]
         },
         input=INPUT.model_copy(update={"max_health": "MAJOR"}),
+    ),
+    # Since 2026-12-07 (`bmc-credentials-precheck`) the BMC login is checked
+    # right after the lock: a STANDALONE server, driven over IPMI like a UCS
+    # blade, installed through the PXE VM ...
+    "standalone-ipmi-install": lambda: Scenario(
+        mocks={"candidates": [standalone_ipmi_server()]},
+    ),
+    # ... or, with no entry of its own in the standalone Secret, its lock given
+    # back and the run failed with nothing written.
+    "standalone-without-login": lambda: Scenario(
+        mocks={
+            "candidates": [standalone_ipmi_server()],
+            "no_bmc_login": {standalone_ipmi_server().name},
+        },
+        fails_with=BmcCredentialsMissingError.__name__,
     ),
 }
 

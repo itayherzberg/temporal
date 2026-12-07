@@ -501,6 +501,30 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   InfraEnv's BOOT ENTRY, `/var/www/pxe-map/<mce_cluster>/<infra_env>.ipxe`, ONE
   per InfraEnv. The site is the MCE inventory SEGMENT's. A site with no entry is
   a skip (`no-pxe-site`).
+- **A STANDALONE server is installed over IPMI like a UCS blade, with a BMC
+  login of ITS OWN** (the operator asked for IPMI, 2026-12-07; the Secret's shape
+  is the lead's recommendation, to confirm). server-scan reports `bmc_vendor:
+  null` for its `standalone` vendor (its standalone Redfish collector, a
+  manufacturer it does not model); the LIMB names it `STANDALONE`
+  (`server_scan.standalone_bmc_vendor`, in the activity's answer, so a run
+  recorded with null replays null and is still refused, `unknown-bmc-vendor`; a
+  KubeVirt VM's null stays refused). `_DRIVER_BY_VENDOR["STANDALONE"] = "ipmi"`,
+  so it PXE-boots through the bullets above; its collected port is Redfish's,
+  so the address is always `ipmi://<host>:623`. Its login is NOT a vendor pair:
+  a SEPARATE Secret (`standaloneBmc.credentialsSecret`) mounted as FILES at
+  `STANDALONE_BMC_CREDENTIALS_DIR`, two keys per server, `<server>.username` /
+  `<server>.password`, the name lowercased (server-scan's spelling accepted too;
+  `activities/server_lifecycle/bmc_credentials.py`), read on EVERY install —
+  not envFrom: env is one variable per server, a rollout per new server, and
+  every password in the process environment; a mounted Secret updates in
+  place. No fleet-wide STANDALONE fallback pair (a wrong login counts toward a
+  BMC lockout). The run checks the login (`check_bmc_credentials`, observe-only,
+  phase `checking-bmc-credentials`, gated `bmc-credentials-precheck`, for EVERY
+  vendor) right after the lock and before anything is written: none is the
+  reason `no-bmc-credentials` → `BmcCredentialsMissingError`, the lock given
+  back — a run recorded before met it at `create_bmc_secret`, after an IPMI
+  host's NMStateConfig and PXE map. Needs UDP 623 from the MCE to the BMC.
+  Goldens `standalone-ipmi-install`, `standalone-without-login`.
 - **The boot entry is published only once the discovery image includes the
   blade's NMStateConfig.** Every NMStateConfig regenerates the InfraEnv's image
   and the image carries only the configs it was generated from, so with

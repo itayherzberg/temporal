@@ -421,6 +421,34 @@ step with `KubevirtBmcNotConfiguredError`, before any VM is made, and every
 other workflow is unaffected. Set the two credentials in the Secret before, or
 with, the image that reads them.
 
+### STANDALONE servers: one BMC login per server (optional)
+
+A STANDALONE machine (server-scan's standalone Redfish collector) is installed
+over IPMI on port 623 and PXE-boots like a UCS blade, so its site needs a
+`pxeMap.urls` entry and the MCE must reach its BMC on UDP 623. Its login is its
+own, kept in a second Secret, two keys per server, the name lowercased:
+
+```bash
+oc -n redbull-workflows create secret generic standalone-bmc-credentials \
+  --from-literal=ocp-c200-mtl-five-sa0001.username=ADMIN \
+  --from-literal=ocp-c200-mtl-five-sa0001.password='...'
+# a later server: add its two keys (oc patch / your ExternalSecret) — no rollout
+```
+
+```yaml
+standaloneBmc:
+  credentialsSecret: standalone-bmc-credentials
+```
+
+The chart mounts it read-only at `/etc/standalone-bmc` (no `subPath`, mode
+0400, optional) and sets `STANDALONE_BMC_CREDENTIALS_DIR`. The worker reads it on
+every install, so an entry added to the Secret is used once the kubelet syncs the
+mount (about a minute). Files and not `envFrom` on purpose: env would be one
+variable per server, a rollout for each new server, and every password in the
+process environment. A server with no entry fails its run at
+`checking-bmc-credentials` with `BmcCredentialsMissingError` naming the two keys,
+its lock given back, nothing written on the MCE.
+
 ### update-nodepool: day1 and Argo CD (optional)
 
 update-nodepool runs on this worker alone: it reads the cluster's day1 file and
@@ -530,8 +558,9 @@ temporal task-queue describe \
 | `temporal.tls.caCert` | with TLS | PEM of the CA that signed Temporal's / the Route's certificate |
 | `temporal.tls.serverName` | | Name verified and sent as SNI; defaults to the host part of `temporal.host` |
 | `serverScan.url` | yes | server-scan base URL including `/api/v1` |
-| `pxeMap.urls` | | Site → PXE VM base URL, for IPMI (UCS) servers |
+| `pxeMap.urls` | | Site → PXE VM base URL, for IPMI (UCS, STANDALONE) servers |
 | `credentials.existingSecret` | | Secret with server-scan token, BMC credentials, PXE token, day1 token |
+| `standaloneBmc.credentialsSecret` | | A SEPARATE Secret of STANDALONE servers' own BMC logins, `<server>.username` / `<server>.password`, mounted at `/etc/standalone-bmc`; empty = no STANDALONE install on this MCE |
 | `day1.repoUrl` | | update-nodepool's day1 repo, `https://`; empty = update-nodepool refused on this MCE |
 | `day1.validateCommand` | | Run in the clone before the replicas push |
 | `day1.tokenSecret.name` / `.key` | | An existing Secret holding `DAY1_GIT_TOKEN`, instead of the credentials Secret |

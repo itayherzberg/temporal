@@ -219,7 +219,7 @@ fieldset.choice input { width: auto; }
  "already-installed": {"label": "Already installed",
   "summary": "already hold a BareMetalHost in this namespace"},
  "unknown-bmc-vendor": {"label": "Unknown BMC vendor",
-  "summary": "have no BMC driver vocabulary server-scan can name. A STANDALONE machine's driver is the caller's decision, and guessing IPMI would be silently wrong for a Redfish-only BMC"},
+  "summary": "have no BMC driver this workflow can drive — a KubeVirt VM, or a STANDALONE machine reported by a server-lifecycle-worker that predates STANDALONE (upgrade it) — and guessing one would be silently wrong"},
  "no-bmc-host": {"label": "No BMC host",
   "summary": "have no BMC host in the inventory, so Ironic would have nothing to connect to. A collector run fills this in"},
  "bad-mac": {"label": "Malformed MAC",
@@ -231,7 +231,9 @@ fieldset.choice input { width: auto; }
  "gone": {"label": "Left the inventory",
   "summary": "left server-scan's inventory between the draw and the reservation, so there was nothing to lock"},
  "no-pxe-site": {"label": "No PXE VM for its site",
-  "summary": "are driven over IPMI, so they boot from the network, but this MCE's server-lifecycle-worker has no PXE map host for their site — add the site to PXE_MAP_URLS. Each was released untouched"}
+  "summary": "are driven over IPMI, so they boot from the network, but this MCE's server-lifecycle-worker has no PXE map host for their site — add the site to PXE_MAP_URLS. Each was released untouched"},
+ "no-bmc-credentials": {"label": "No BMC login",
+  "summary": "have no BMC login on this MCE's server-lifecycle-worker — a vendor's <VENDOR>_BMC_USERNAME / _PASSWORD, or a STANDALONE server's own <server>.username / <server>.password keys in the standalone Secret. Each was released untouched"}
 }
 </script>
 <script>
@@ -290,8 +292,9 @@ const FLOWS = {
       "acquiring-server": ["Allocating a server", "server-scan picks ONE healthy, unclaimed server listed under the InfraEnv's name (or the one named), locks it for this run and live-checks it before handing it over."],
       "selecting-server": ["Checking the server", "A usable name, a known BMC and no BareMetalHost already; its two bond NICs are taken as server-scan checked them. If not, its lock goes back and the run fails, saying why."],
       "reserving-server": ["Locking the server", "Only for a named server the allocation refused that the run takes anyway — its own leftover lock: server-scan's install lock, taken before anything is written."],
+      "checking-bmc-credentials": ["Checking its BMC login", "This MCE's worker must hold a login for the BMC — its vendor's, or a STANDALONE server's own entry in the standalone Secret. If not, its lock goes back and the run fails, nothing written."],
       "checking-nmstateconfig": ["Checking an existing NMStateConfig", "An NMStateConfig already under the server's name that differs from this install is replaced."],
-      "registering-pxe-boot": ["Mapping it on the PXE VM", "An IPMI server boots from the network: its boot MAC is mapped on its site's PXE VM."],
+      "registering-pxe-boot": ["Mapping it on the PXE VM", "An IPMI server (a UCS blade, a STANDALONE machine) boots from the network: its boot MAC is mapped on its site's PXE VM."],
       "creating-nmstateconfig": ["Creating the NMStateConfig", "The static network config the discovery image carries."],
       "publishing-pxe-boot": ["Publishing the boot entry", "Waits (up to 10 min) for a discovery image that includes the NMStateConfig, then publishes it as the InfraEnv's boot entry."],
       "creating-secret": ["Creating the BMC Secret", "Each create is a no-op when the object already exists."],
@@ -318,6 +321,7 @@ const FLOWS = {
       ["A VM instead (KubeVirt InfraEnv)", ["checking-kubevirt-bmc", "creating-vm", "deleting-vm"]],
       ["Check the server", ["selecting-server", "rolling-back", "unregistering-pxe-boot", "setting-maintenance", "releasing-server"]],
       ["Lock it in server-scan", ["reserving-server"]],
+      ["BMC login", ["checking-bmc-credentials"]],
       ["Existing NMStateConfig", ["checking-nmstateconfig"]],
       ["PXE boot entry (IPMI only)", ["registering-pxe-boot", "publishing-pxe-boot"]],
       ["Secret, BareMetalHost, NMStateConfig", ["creating-secret", "creating-baremetalhost", "creating-nmstateconfig"]],

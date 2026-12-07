@@ -363,9 +363,11 @@ spec:
           workflow logic &mdash; no activity, no round trip, and it replays identically:</p>
           <ol>
             <li>its server-scan name can be a Kubernetes resource name once lowercased;</li>
-            <li>its <code>bmc_vendor</code> is one this orchestrator has an Ironic driver for &mdash; a
-              STANDALONE machine reports <code>null</code>, and guessing IPMI would be silently wrong for
-              a Redfish-only BMC;</li>
+            <li>its <code>bmc_vendor</code> is one this orchestrator has an Ironic driver for &mdash;
+              server-scan reports <code>null</code> for a STANDALONE machine, which the worker names
+              <code>STANDALONE</code> and drives over IPMI (2026-12-07); a KubeVirt VM&rsquo;s
+              <code>null</code>, or a STANDALONE machine from a worker predating that, is refused rather
+              than guessed;</li>
             <li>server-scan actually collected a BMC host for it;</li>
             <li>it does not already have a <code>BareMetalHost</code> &mdash; one read, skipped when the
               server was named.</li>
@@ -398,6 +400,15 @@ spec:
           health within <code>max_health</code> &mdash; or, for a run recorded before 2026-11-26, the
           retired <code>allow_unhealthy</code> &mdash; the lock is then taken here, before anything is
           written.</p>
+          <p class="note"><b>Then its BMC login</b> (phase <b>checking-bmc-credentials</b>,
+          <code>check_bmc_credentials</code>, read-only): the MCE&rsquo;s worker must hold one &mdash; the
+          vendor&rsquo;s <code>&lt;VENDOR&gt;_BMC_USERNAME</code> / <code>_PASSWORD</code>, or for a
+          STANDALONE server its OWN entry, <code>&lt;server&gt;.username</code> /
+          <code>&lt;server&gt;.password</code> in the standalone Secret (the chart&rsquo;s
+          <code>standaloneBmc.credentialsSecret</code>). Without one, its lock goes back and the run fails
+          <code>BmcCredentialsMissingError</code> naming the two keys, nothing written &mdash; not after an
+          IPMI host&rsquo;s NMStateConfig and PXE mapping already were. A run started before 2026-12-07 met
+          a missing login at <code>create_bmc_secret</code> instead.</p>
         </div>
       </div>
 
@@ -419,7 +430,7 @@ spec:
           run of the same install made keep that run&rsquo;s id: a re-run converges on them and relabels
           nothing.</p>
           <div class="calls">
-            <div class="call sm"><span class="verb">POST</span><span class="path">secrets/&lt;vendor&gt;-cred-&lt;server&gt; <em>· credentials from THIS worker&rsquo;s Secret</em></span></div>
+            <div class="call sm"><span class="verb">POST</span><span class="path">secrets/&lt;vendor&gt;-cred-&lt;server&gt; <em>· credentials from THIS worker&rsquo;s Secret (a STANDALONE server&rsquo;s own, from the standalone one)</em></span></div>
             <div class="call nxt"><span class="verb">POST</span><span class="path">baremetalhosts/&lt;server&gt; <em>· customDeploy: start_assisted_install</em></span></div>
             <div class="call nxt"><span class="verb">POST</span><span class="path">nmstateconfigs/&lt;server&gt; <em>· 802.3ad bond + tagged VLAN</em></span></div>
           </div>
@@ -634,7 +645,9 @@ spec:
       <div class="panel">
         <h3><code>bmc_vendor</code> picks the driver, not the network</h3>
         <p>Ironic still reaches an HP, a Dell or an Intersight-managed server over Redfish and a UCS blade
-        over IPMI &mdash; that is the <code>bmc.address</code> scheme, built from what server-scan parsed.
+        or a STANDALONE machine over IPMI &mdash; that is the <code>bmc.address</code> scheme, built from
+        what server-scan parsed (for STANDALONE, the host only: the port it collected is Redfish&rsquo;s,
+        so IPMI&rsquo;s 623 is used).
         It no longer selects a segment.</p>
         <div class="table-scroll" style="margin-top:12px">
           <table>
@@ -645,7 +658,8 @@ spec:
               <tr><td class="k">INTERSIGHT</td><td class="muted">Intersight</td><td class="muted"><code>redfish-virtualmedia</code></td></tr>
               <tr><td class="k">CISCO</td><td class="muted">UCS Central</td><td class="muted"><code>ipmi</code></td></tr>
               <tr><td class="k">KUBEVIRT</td><td class="muted">a KV cluster&rsquo;s kubevirt-redfish (never from server-scan: <a href="#kubevirt">a VM the run had made</a>)</td><td class="muted"><code>redfish-virtualmedia</code></td></tr>
-              <tr><td class="k">null</td><td class="muted">standalone</td><td class="muted"><em>refused</em></td></tr>
+              <tr><td class="k">null &rarr; STANDALONE <em>(named by the worker)</em></td><td class="muted">standalone Redfish collector</td><td class="muted"><code>ipmi</code> :623, PXE boot, its own login</td></tr>
+              <tr><td class="k">null</td><td class="muted">a VM server-scan lists, or a worker predating STANDALONE</td><td class="muted"><em>refused</em></td></tr>
             </tbody>
           </table>
         </div>
@@ -1127,7 +1141,8 @@ spec:
           <tr><td class="k">acquiring-server</td><td class="muted">server-scan allocating ONE server: locked for this run, live-checked while locked</td><td class="muted">seconds to ~1 min (it reaches a vendor manager); ~22 min at its worst</td></tr>
           <tr><td class="k">selecting-server</td><td class="muted">Name, BMC, the two bond members picked, one BareMetalHost read; refused, the lock goes back and the run fails</td><td class="muted">seconds</td></tr>
           <tr><td class="k">reserving-server</td><td class="muted">Only a named server the allocation refused that the run takes anyway (its own leftover lock, <code>allow_unhealthy</code>): taking server-scan&rsquo;s install lock</td><td class="muted">instant</td></tr>
-          <tr><td class="k">registering-pxe-boot</td><td class="muted">IPMI (UCS) blades only: pointing the BareMetalHost&rsquo;s boot MAC (the first link-up NIC server-scan lists) on the site&rsquo;s PXE VM at the InfraEnv&rsquo;s boot entry, <code>&lt;mce&gt;/&lt;infraenv&gt;.ipxe</code></td><td class="muted">instant</td></tr>
+          <tr><td class="k">checking-bmc-credentials</td><td class="muted">Does this MCE&rsquo;s worker hold a BMC login for the server (its vendor&rsquo;s, or a STANDALONE server&rsquo;s own entry)? No: the lock goes back and the run fails <code>BmcCredentialsMissingError</code>, nothing written</td><td class="muted">instant</td></tr>
+          <tr><td class="k">registering-pxe-boot</td><td class="muted">IPMI (UCS, STANDALONE) servers only: pointing the BareMetalHost&rsquo;s boot MAC (the first link-up NIC server-scan lists) on the site&rsquo;s PXE VM at the InfraEnv&rsquo;s boot entry, <code>&lt;mce&gt;/&lt;infraenv&gt;.ipxe</code></td><td class="muted">instant</td></tr>
           <tr><td class="k">publishing-pxe-boot</td><td class="muted">IPMI only, after the blade&rsquo;s NMStateConfig: waiting for the InfraEnv to show a discovery image generated after it, then publishing its iPXE script as the boot entry &mdash; <b>bounded, &le; 10 min</b>, else <code>InfraEnvImageNotUpdatedError</code></td><td class="muted">seconds</td></tr>
           <tr><td class="k">creating-secret</td><td class="muted">The BMC credentials Secret</td><td class="muted">instant</td></tr>
           <tr><td class="k">creating-baremetalhost</td><td class="muted">The BareMetalHost</td><td class="muted">instant</td></tr>
@@ -1155,6 +1170,7 @@ spec:
           <tr><td class="k">KUBEVIRT_BMC_HOST_TEMPLATE</td><td class="muted"><code>server-lifecycle-config</code></td><td class="muted"><b>Optional</b>; only <a href="#kubevirt">a VM InfraEnv</a> needs it. The kubevirt-redfish Route host of a KV cluster: <code>host[:port]</code>, no scheme, no path, naming <code>{kv_cluster}</code> (the cluster&rsquo;s day1 file name) and nothing else in braces. Another shape stops the worker at start.</td></tr>
           <tr><td class="k">KUBEVIRT_BMC_USERNAME / _PASSWORD</td><td class="muted"><code>server-lifecycle-credentials</code></td><td class="muted"><b>Optional</b>; the kubevirt-redfish user, the same on every KV cluster. Without the template or the pair a VM install fails at its first step, <code>KubevirtBmcNotConfiguredError</code>, before any VM is made.</td></tr>
           <tr><td class="k">{HP,DELL,CISCO,INTERSIGHT}_BMC_USERNAME / _PASSWORD</td><td class="muted"><code>server-lifecycle-credentials</code></td><td class="muted">What Ironic uses to drive the BMC. server-scan never holds these. A vendor with no pair fails its run with <code>BmcCredentialsMissingError</code>.</td></tr>
+          <tr><td class="k">STANDALONE_BMC_CREDENTIALS_DIR</td><td class="muted"><code>server-lifecycle-config</code>, set by the chart&rsquo;s <code>standaloneBmc.credentialsSecret</code></td><td class="muted">Where a SEPARATE Secret of STANDALONE servers&rsquo; own logins is mounted as files: <code>&lt;server&gt;.username</code> / <code>&lt;server&gt;.password</code>, the name lowercased. Read on every install, so a server&rsquo;s entry added to the Secret needs no rollout. Empty: no STANDALONE install on this MCE. The MCE must reach the BMC on UDP 623, and its site needs a <code>PXE_MAP_URLS</code> entry.</td></tr>
           <tr><td class="k">RBAC</td><td class="muted">the chart&rsquo;s Role</td><td class="muted">Namespace-scoped. <code>get</code>,<code>create</code>,<code>delete</code> on <code>secrets</code>; <code>get</code>,<code>create</code>,<code>delete</code>,<code>patch</code> on <code>metal3.io/baremetalhosts</code>; <code>get</code>,<code>create</code>,<code>delete</code> on <code>agent-install.openshift.io/nmstateconfigs</code>; <code>get</code>,<code>list</code> on <code>agent-install.openshift.io/agents</code>; <code>get</code> on <code>agent-install.openshift.io/infraenvs</code> (an IPMI server&rsquo;s network boot reads its InfraEnv). <code>delete</code> is the rollback (<code>patch</code> too for a run started before 2026-11-24, which detached the host and dropped its finalizer); <code>list</code> on agents cannot be a <code>get</code>, because an Agent is matched by MAC. Still no <code>update</code> &mdash; nothing here overwrites an existing resource. A missing verb is a non-retryable <code>BmhPrerequisiteMissingError</code>, not a silent retry loop.</td></tr>
         </tbody>
       </table>

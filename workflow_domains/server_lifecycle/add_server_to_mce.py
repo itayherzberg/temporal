@@ -55,12 +55,19 @@ Shape of the run:
      reserving-server    — only for a named server the allocation refused that
                            the run takes anyway: its own leftover lock, or
                            `allow_unhealthy` (ADR-0035's lock, taken here).
+     checking-bmc-credentials — does this MCE's worker have a BMC login for it:
+                           its vendor's pair, or a STANDALONE server's own entry
+                           in the standalone Secret. If not, its lock goes back
+                           and the run fails (BmcCredentialsMissingError) with
+                           nothing written — not after an IPMI host's
+                           NMStateConfig and PXE mapping already were.
      checking-nmstateconfig — before anything else is written for it, in both
                            create orders: an NMStateConfig already under the
                            server's name that differs from this install is
                            replaced. server-scan offering the machine is the
                            proof it is free, so nothing else is checked first.
-     registering-pxe-boot — IPMI servers only (a UCS-managed blade). IPMI has
+     registering-pxe-boot — IPMI servers only (a UCS-managed blade, a STANDALONE
+                           machine). IPMI has
                            no virtual media, so the host PXE-boots and the PXE
                            VM of the inventory segment's SITE must map both
                            bond MACs BEFORE the BareMetalHost exists — Ironic
@@ -310,6 +317,7 @@ with workflow.unsafe.imports_passed_through():
     from shared.interfaces.server_lifecycle import (
         acquire_servers,
         allocate_server,
+        check_bmc_credentials,
         check_infra_env,
         create_baremetal_host,
         create_bmc_secret,
@@ -584,6 +592,11 @@ _CREATES_VM_PATCH = "add-server-creates-vm"
 _VM_DELETE_TIMEOUT = timedelta(seconds=90)
 # The VM's label that says which create-vm run made it: what finds it, by hand too.
 _VM_RUN_LABEL = CREATED_BY_LABEL
+# Gates the BMC login check right after the server's lock, before anything is
+# written for it (2026-12-07, with STANDALONE servers, whose login is a per-
+# server entry an operator can miss). A run recorded before it met a missing
+# login at create_bmc_secret, after an IPMI host's NMStateConfig and PXE map.
+_BMC_CREDENTIALS_PATCH = "bmc-credentials-precheck"
 # The allocation live-checks each candidate it locks, one at a time, against
 # its vendor manager — seconds as a rule, ~22 minutes at server-scan's worst
 # (five candidates, UCS Central's probe deadline each). Its HTTP client gives up
@@ -733,6 +746,7 @@ _REJECTION_TYPE = {
     "reserved": ServerReservedError,
     "gone": ServerNotAvailableError,
     "no-pxe-site": PxeSiteNotConfiguredError,
+    "no-bmc-credentials": BmcCredentialsMissingError,
 }
 
 _REJECTION_SUMMARY = {
@@ -748,9 +762,9 @@ _REJECTION_SUMMARY = {
     ),
     "already-installed": "already hold a BareMetalHost in this namespace",
     "unknown-bmc-vendor": (
-        "have no BMC driver vocabulary server-scan can name. A STANDALONE "
-        "machine's driver is the caller's decision, and guessing IPMI would be "
-        "silently wrong for a Redfish-only BMC"
+        "have no BMC driver this workflow can drive — a KubeVirt VM, or a "
+        "STANDALONE machine reported by a server-lifecycle-worker that predates "
+        "STANDALONE (upgrade it) — and guessing one would be silently wrong"
     ),
     "no-bmc-host": (
         "have no BMC host in the inventory, so Ironic would have nothing to "
@@ -781,6 +795,12 @@ _REJECTION_SUMMARY = {
         "are driven over IPMI, so they boot from the network, but this MCE's "
         "server-lifecycle-worker has no PXE map host for their site — add the "
         "site to PXE_MAP_URLS. Each was released untouched"
+    ),
+    "no-bmc-credentials": (
+        "have no BMC login on this MCE's server-lifecycle-worker — a vendor's "
+        "<VENDOR>_BMC_USERNAME / _PASSWORD, or a STANDALONE server's own "
+        "<server>.username / <server>.password keys in the standalone Secret. "
+        "Each was released untouched"
     ),
 }
 
@@ -985,6 +1005,7 @@ class AddServerToMceWorkflow:
         self._release_once_installed = False
         self._rollback_on_cancel = False
         self._allocating = False
+        self._checking_credentials = False
         # A pool draw's server names after `ocp-`, from the InfraEnv's
         # agentLabels; None = from its name (a limb predating the labels, a
         # run recorded before) or a named install.
@@ -1068,6 +1089,7 @@ class AddServerToMceWorkflow:
         self._release_once_installed = workflow.patched(_RELEASE_ONCE_INSTALLED_PATCH)
         self._rollback_on_cancel = workflow.patched(_ROLLBACK_ON_CANCEL_PATCH)
         self._allocating = workflow.patched(_ALLOCATE_PATCH)
+        self._checking_credentials = workflow.patched(_BMC_CREDENTIALS_PATCH)
         workflow.logger.info(
             "Installing a server into InfraEnv=%s for MCE=%s",
             infra_env,
@@ -1246,6 +1268,23 @@ class AddServerToMceWorkflow:
                 # Labels all three objects redbull.io/installed-by (AD37): this RUN's id.
                 installed_by=workflow.info().run_id,
             )
+
+            # The BMC login, after the lock and before anything is written for
+            # the candidate. A STANDALONE server's is its own entry in a Secret,
+            # one an operator can miss for a single server; met at
+            # create_bmc_secret instead, an IPMI host's NMStateConfig and PXE
+            # mapping would already be written. Nothing written: the lock goes
+            # straight back.
+            if self._checking_credentials:
+                self._phase = "checking-bmc-credentials"
+                if not await self._bmc_login_configured(
+                    candidate, resource_request, activity_queue, rejections
+                ):
+                    if self._reserving:
+                        self._phase = "releasing-server"
+                        await self._release(candidate, activity_queue)
+                    self._held = None
+                    continue
 
             # An NMStateConfig already under the server's name that differs from
             # this install is REPLACED. Checked here, after the lock and BEFORE
@@ -1873,6 +1912,29 @@ class AddServerToMceWorkflow:
                 "; ".join(replacement.differences),
             )
         return replacement
+
+    async def _bmc_login_configured(
+        self,
+        candidate: AcquiredServer,
+        resource_request: BmhResourceRequest,
+        task_queue: str,
+        rejections: list[tuple[str, str]],
+    ) -> bool:
+        """Whether the MCE's worker has a BMC login for the candidate, or False with a skip recorded."""
+        check = await workflow.execute_activity(
+            check_bmc_credentials,
+            resource_request,
+            task_queue=task_queue,
+            start_to_close_timeout=_ACTIVITY_TIMEOUT,
+            schedule_to_start_timeout=_SCHEDULE_TO_START_TIMEOUT,
+            retry_policy=_RETRY_POLICY,
+            cancellation_type=_ON_CANCEL,
+        )
+        if check.configured:
+            return True
+        workflow.logger.warning("No BMC login for %s: %s", candidate.name, check.detail)
+        rejections.append(("no-bmc-credentials", f"{candidate.name} ({check.detail})"))
+        return False
 
     def _pxe_macs(self, bond_members: list[BondMember]) -> list[str]:
         """The MACs an IPMI host gets on its site's PXE VM.

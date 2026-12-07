@@ -29,6 +29,13 @@ from shared.models.server_lifecycle import BmcEndpoint
 # IPMI while an Intersight-managed one exposes Redfish on its CIMC — which is
 # exactly why server-scan reports INTERSIGHT as a fourth value beside CISCO
 # rather than collapsing both into its own `cisco` vendor.
+#
+# STANDALONE is not server-scan's: it reports `bmc_vendor: null` for a machine
+# its standalone Redfish collector read (a manufacturer it does not model), and
+# leaves the driver to the caller. The server-lifecycle limb names it STANDALONE
+# (server_scan.py) and it is driven over IPMI like a UCS blade, so it PXE-boots
+# too — decided with the operator 2026-12-07. Its BMC credentials are its OWN,
+# one pair per server, not a vendor's (activities/server_lifecycle/bmc_credentials.py).
 _DRIVER_BY_VENDOR = {
     "HP": "redfish-virtualmedia",
     "DELL": "idrac-virtualmedia",
@@ -38,7 +45,13 @@ _DRIVER_BY_VENDOR = {
     # kubevirt-redfish. Not a server-scan vendor: add-server-to-mce names it
     # itself for the VM its create-vm child made (kubevirt_bmc_endpoint).
     "KUBEVIRT": "redfish-virtualmedia",
+    "STANDALONE": "ipmi",
 }
+
+# The vendors whose collected BMC port is not an IPMI port. server-scan reads a
+# STANDALONE machine over Redfish, so the port it parsed (8443 behind a proxy,
+# say) is the HTTPS one; IPMI over LAN is always UDP 623 there.
+_REDFISH_PORT_ONLY = frozenset({"STANDALONE"})
 
 # The vendor add-server-to-mce installs a create-vm VM under.
 KUBEVIRT_BMC_VENDOR = "KUBEVIRT"
@@ -62,8 +75,9 @@ _DEFAULT_IPMI_PORT = 623
 
 # The vendor vocabulary this module can drive, as ONE definition. add-server-to-mce
 # gates on it before writing anything, because server-scan reports
-# `bmc_vendor: null` for a STANDALONE machine and guessing IPMI would be
-# silently wrong for a Redfish-only BMC. Exported so that adding a vendor to the
+# `bmc_vendor: null` for a machine it names no driver for (a KubeVirt VM; a
+# STANDALONE one from a limb predating STANDALONE) and guessing a driver would
+# be silently wrong. Exported so that adding a vendor to the
 # driver map above does not also require adding it to a second list in the
 # workflow, where forgetting it would reject a vendor this module can drive and
 # the disagreement would be invisible until a run failed.
@@ -75,7 +89,7 @@ def boots_from_network(bmc_vendor: str) -> bool:
 
     Read off the driver map rather than a second vendor list, so a vendor moved
     to another driver changes both at once. Today that is IPMI — a UCS-managed
-    Cisco blade — for which Ironic can only power the host on and set it to
+    Cisco blade, a STANDALONE machine — for which Ironic can only power the host on and set it to
     boot from the network; the site's PXE VM serves it the InfraEnv's iPXE
     script, by MAC.
 
@@ -89,13 +103,15 @@ def build_bmc_address(bmc_vendor: str, bmc: BmcEndpoint) -> str:
     """The Ironic BMC address for a BareMetalHost's `spec.bmc.address`.
 
     Args:
-        bmc_vendor: server-scan's `bmc_vendor` — HP, DELL, CISCO or INTERSIGHT.
+        bmc_vendor: server-scan's `bmc_vendor` — HP, DELL, CISCO or INTERSIGHT —
+            or STANDALONE, the limb's name for what server-scan leaves null.
         bmc: the BMC endpoint as server-scan parsed it.
 
     Returns:
         A driver URL, e.g. `redfish-virtualmedia://10.0.0.5/redfish/v1/Systems/1`
         or `ipmi://10.0.0.5:623`, preserving whatever host, port and path the
-        collector actually observed.
+        collector actually observed — except a STANDALONE machine's port, which
+        is its Redfish one (_REDFISH_PORT_ONLY), so IPMI's 623 is used.
 
     Raises:
         KeyError: the vendor has no driver mapping. Callers classify this as
@@ -111,7 +127,8 @@ def build_bmc_address(bmc_vendor: str, bmc: BmcEndpoint) -> str:
     if driver == "ipmi":
         # IPMI carries no path, and the port is part of the address that
         # Ironic expects to see spelled out.
-        return f"{driver}://{host}:{bmc.port or _DEFAULT_IPMI_PORT}"
+        port = None if bmc_vendor.upper() in _REDFISH_PORT_ONLY else bmc.port
+        return f"{driver}://{host}:{port or _DEFAULT_IPMI_PORT}"
 
     authority = f"{host}:{bmc.port}" if bmc.port else host
     path = bmc.path or _DEFAULT_PATH_BY_VENDOR.get(bmc_vendor.upper(), "")

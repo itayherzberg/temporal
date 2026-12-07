@@ -74,8 +74,8 @@ class TestPxeMapUrlsSetting:
 
 
 class TestWhoBootsFromTheNetwork:
-    def test_only_a_ucs_managed_cisco_is_network_booted(self):
-        assert {v for v in BMC_VENDORS if boots_from_network(v)} == {"CISCO"}
+    def test_a_ucs_managed_cisco_and_a_standalone_machine_are_network_booted(self):
+        assert {v for v in BMC_VENDORS if boots_from_network(v)} == {"CISCO", "STANDALONE"}
 
     def test_intersight_cisco_has_virtual_media(self):
         # Same hardware maker, different manager: Intersight exposes Redfish.

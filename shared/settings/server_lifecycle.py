@@ -106,6 +106,21 @@ class ServerLifecycleActivitySettings(BaseSettings):
             raise ValueError(f"kubevirt_bmc_host_template {template!r}: {problem}")
         return template
 
+    # --- BMC credentials, per SERVER: STANDALONE machines --------------------
+    # A STANDALONE machine (server-scan's standalone Redfish collector, a
+    # manufacturer it does not model) has its OWN BMC login, so there is no
+    # vendor pair to set. Its login is two keys of a SEPARATE Secret, mounted
+    # here as files: `<server name>.username` and `<server name>.password`,
+    # the name lowercased as on its BareMetalHost (or as server-scan spells
+    # it). Read on every install, not at start: an entry added to the Secret
+    # is used once the kubelet syncs the mount (about a minute), no rollout.
+    # Empty = no such Secret: every STANDALONE install is refused with
+    # BmcCredentialsMissingError before anything is written. A mounted Secret
+    # rather than keys of the vendor Secret (2026-12-07), which is env: one
+    # variable per server, a rollout per server, and every password in
+    # /proc/<pid>/environ.
+    standalone_bmc_credentials_dir: str = ""
+
     # --- PXE map: the network-boot path for IPMI servers --------------------
     # An IPMI BMC (a UCS-managed Cisco blade) has no virtual media, so the host
     # PXE-boots and the site's PXE VM serves it the InfraEnv's iPXE script by

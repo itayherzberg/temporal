@@ -34,6 +34,7 @@ from shared.models.server_lifecycle import (
     AgentReleaseRequest,
     AgentState,
     AllocateServerRequest,
+    BmcCredentialsCheck,
     BmcSecretRef,
     BmhRef,
     BmhResourceRequest,
@@ -460,10 +461,27 @@ async def publish_infra_env_boot(request: InfraEnvBootRequest) -> InfraEnvBootSt
 
 
 @activity.defn
+async def check_bmc_credentials(request: BmhResourceRequest) -> BmcCredentialsCheck:
+    """Whether create_bmc_secret will find a login for this server's BMC.
+
+    Observe-only: the same lookup create_bmc_secret makes — the vendor's pair
+    (`<VENDOR>_BMC_USERNAME` / `_PASSWORD`), or for a STANDALONE server its OWN
+    entry, `<server>.username` / `<server>.password` in the Secret mounted at
+    STANDALONE_BMC_CREDENTIALS_DIR — read at call time, so an entry added to
+    the Secret counts once the kubelet has synced it, with no rollout. Missing
+    is `configured=False`, never an exception: add-server-to-mce asks right
+    after the server's lock and before anything is written for it, and gives
+    the lock back. Nothing of the credential leaves the worker.
+    """
+    ...
+
+
+@activity.defn
 async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     """Create the BMC credentials Secret (`{vendor}-cred-{server}`).
 
     The credentials come from this worker's own configuration, per vendor —
+    or, for a STANDALONE server, per SERVER (check_bmc_credentials) —
     server-scan never holds them. Idempotent: an existing Secret is success
     (changed=False), NOT an overwrite, so a re-run never rotates a credential
     an operator has since corrected by hand. It is the one resource whose
@@ -472,7 +490,8 @@ async def create_bmc_secret(request: BmhResourceRequest) -> CreatedResource:
     rewrite it there is nothing a comparison could act on.
 
     Raises BmcCredentialsMissingError when no username/password is configured
-    for the server's vendor — deterministic, non-retryable.
+    for the server's vendor (or, STANDALONE, for the server) — deterministic,
+    non-retryable.
     """
     ...
 

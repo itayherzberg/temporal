@@ -352,6 +352,19 @@ class BmhResourceRequest(_QuietDefaults):
     installed_by: str | None = None
 
 
+class BmcCredentialsCheck(BaseModel):
+    """check_bmc_credentials: whether this worker has a login for the server's BMC.
+
+    `configured=False` is an observation, not an error: the workflow turns it
+    into the candidate's `no-bmc-credentials` reason before anything is written
+    for it. `detail` says where the login was looked for (a vendor's two keys,
+    or a STANDALONE server's own entry) — never a credential.
+    """
+
+    configured: bool
+    detail: str = ""
+
+
 class NmStateConfigReplaceRequest(BaseModel):
     """replace_conflicting_nmstate_config: the NMStateConfig this install wants.
 

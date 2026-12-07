@@ -46,9 +46,9 @@ temporal:
 serverScan:
   url: ""            # REQUIRED
 
-# IPMI (UCS-managed Cisco) servers boot from the network: site -> base URL of
+# IPMI (UCS-managed Cisco, STANDALONE) servers boot from the network: site -> base URL of
 # that site's PXE VM. The site is the MCE inventory segment's, spelled as the
-# Segments Manager spells it. Empty = UCS blades are skipped with
+# Segments Manager spells it. Empty = IPMI servers are skipped with
 # PxeSiteNotConfiguredError; Redfish servers never read it.
 pxeMap:
   urls: {}
@@ -111,6 +111,24 @@ credentials:
   #  KUBEVIRT_BMC_USERNAME: ""
   #  KUBEVIRT_BMC_PASSWORD: ""
   #  PXE_MAP_TOKEN: ""
+
+# STANDALONE servers (server-scan's standalone Redfish collector) are installed
+# over IPMI like a UCS blade, and each has its OWN BMC login. They live in a
+# SEPARATE Secret in this namespace, two keys per server, the server name
+# lowercased (as its BareMetalHost is named):
+#
+#   ocp-c200-mtl-five-sa0001.username: ADMIN
+#   ocp-c200-mtl-five-sa0001.password: ...
+#
+# mounted read-only as files at /etc/standalone-bmc — not envFrom: the worker
+# reads it on every install, so a server's entry added to the Secret is used
+# within the kubelet's sync (about a minute) with no rollout, and no password
+# sits in the process environment. Make it with Sealed Secrets / External
+# Secrets / Vault like the credentials Secret. Empty = no standalone server can
+# be installed on this MCE (BmcCredentialsMissingError, nothing written). The
+# mount is optional, so the worker starts before the Secret exists.
+standaloneBmc:
+  credentialsSecret: ""
 
 # Namespaces on THIS cluster where the worker may create install resources —
 # the InfraEnv namespaces. One Role + RoleBinding is rendered in each; the

@@ -787,11 +787,16 @@ class TestTheStoredRecordOfANamedServer:
             ("cisco", "INTERSIGHT", "INTERSIGHT"),
             ("hp", "ONEVIEW", "HP"),
             ("dell", "OPENMANAGE", "DELL"),
-            ("standalone", "REDFISH_STANDALONE", None),
+            # server-scan's null, named by this limb (2026-12-07): driven over IPMI.
+            ("standalone", "REDFISH_STANDALONE", "STANDALONE"),
+            # A VM stays null: no driver, refused by the run.
+            ("kubevirt", "KUBEVIRT", None),
         ],
     )
     @respx.mock
-    async def test_the_driver_vocabulary_is_server_scans_own(self, vendor, provider, bmc_vendor):
+    async def test_the_driver_vocabulary_is_server_scans_own_plus_standalone(
+        self, vendor, provider, bmc_vendor
+    ):
         _scan_serves(_detail(identity={"vendor": vendor}, source_provider=provider))
         record = await install_candidate_by_name(SS, "t", _NAMED)
         assert record.server is not None and record.server.bmc_vendor == bmc_vendor

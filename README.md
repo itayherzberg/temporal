@@ -473,7 +473,15 @@ lives. There is deliberately no `vlan_id` input.
 | `DELL` | OpenManage | `idrac-virtualmedia` |
 | `INTERSIGHT` | Intersight | `redfish-virtualmedia` |
 | `CISCO` | UCS Central | `ipmi` |
-| `null` | standalone | *refused* |
+| `null`, vendor `standalone` → `STANDALONE` (named by the limb) | standalone Redfish collector | `ipmi` on port 623, PXE boot, its OWN login (below) |
+| `null` (a KubeVirt VM, or a limb predating `STANDALONE`) | — | *refused* |
+
+A STANDALONE machine has a BMC login of its own, so it is not a vendor pair: the
+worker reads `<server>.username` / `<server>.password` (the name lowercased) from a
+separate Secret mounted at `STANDALONE_BMC_CREDENTIALS_DIR` (chart value
+`standaloneBmc.credentialsSecret`), on every install — a new entry needs no
+rollout. The run checks the login right after the server's lock and, without one,
+gives the lock back and fails `BmcCredentialsMissingError` with nothing written.
 
 > The VLAN was briefly split per BMC protocol class — `INVENTORY_REDFISH` for
 > HP/Dell/Intersight and `INVENTORY_IPMI` for a UCS blade, on the reasoning that
@@ -1247,6 +1255,7 @@ would hide which segments actually got a workflow.
 | `{HP,DELL,CISCO,INTERSIGHT}_BMC_USERNAME`/`_PASSWORD` | Secret | what Ironic drives the BMC with |
 | `KUBEVIRT_BMC_HOST_TEMPLATE` | `server-lifecycle-config`, optional | a VM InfraEnv's hosts: the kubevirt-redfish Route host of a KV cluster, `host[:port]` naming `{kv_cluster}` (its day1 file name) and nothing else. Unset, only VM installs are refused on that MCE, before any VM is made |
 | `KUBEVIRT_BMC_USERNAME`/`_PASSWORD` | Secret, optional | the kubevirt-redfish user, the same on every KV cluster |
+| `STANDALONE_BMC_CREDENTIALS_DIR` | `server-lifecycle-config` (set by the chart's `standaloneBmc.credentialsSecret`) | where the SEPARATE Secret of STANDALONE servers' own logins is mounted, `<server>.username` / `<server>.password`; read on every install; empty = no STANDALONE install |
 | `DAY1_REPO_URL`, `DAY1_VALIDATE_COMMAND` | `server-lifecycle-config` | update-nodepool's day1 read and replicas commit, `https://`; OPTIONAL — unset, only update-nodepool is refused on that MCE |
 | `DAY1_GIT_TOKEN` | Secret (credentials, or `day1.tokenSecret`) | its push token; optional with the URL |
 | `ARGO_NAMESPACE`, `ARGO_VALUES_REF` | `server-lifecycle-config` | update-nodepool's Argo CD sync: the Applications' namespace (`openshift-gitops`) and the day1 source's `ref` (`values`) |
