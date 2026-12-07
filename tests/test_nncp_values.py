@@ -34,6 +34,8 @@ MCE_FOLDER = "sites/site1/prod/mces/ocp4-prod-mce-site1-a"
 CLUSTER_FOLDER = f"{MCE_FOLDER}/ocp4-prod-herzi-site1"
 HOSTED_VALUES = f"{CLUSTER_FOLDER}/nncp-pf/values.yaml"
 MCE_VALUES = f"{MCE_FOLDER}/in-cluster/nncp-pf/values.yaml"
+HOSTED_NMSTATE = f"{CLUSTER_FOLDER}/nmstate/values.yaml"
+MCE_NMSTATE = f"{MCE_FOLDER}/in-cluster/nmstate/values.yaml"
 SEGMENTS = [NncpSegment(id=347 + index, ip=f"{index + 1}.1.1") for index in range(4)]
 TEXT = (
     'cluster_seg: "111.43.2"\n'
@@ -237,8 +239,8 @@ class TestPublishing:
             "chore: nncp-pf storage networks of prod-herzi-site1 on pflex-site1-a [allocate-pflex-segment-workflow]"
             "|allocate-pflex-segment-workflow|allocate-pflex-segment-workflow@redbull.local"
         )
-        changed = _git("show", "--name-only", "--format=", "main", cwd=origin).split()
-        assert changed == [HOSTED_VALUES], "the commit holds the one file"
+        assert _committed(origin) == sorted([HOSTED_VALUES, HOSTED_NMSTATE]), "nncp-pf and nmstate, in one commit"
+        assert publication.nmstate_path == HOSTED_NMSTATE
 
     async def test_an_mces_file_goes_in_its_in_cluster_folder_which_the_write_creates(self, tmp_path):
         origin = _registered(tmp_path)
@@ -259,7 +261,7 @@ class TestPublishing:
 
     async def test_a_file_a_person_extended_still_counts_and_is_left_alone(self, tmp_path):
         kept = "# tuned by hand\n" + TEXT + "mtu: 9000\n"
-        origin = _registered(tmp_path, {HOSTED_VALUES: kept})
+        origin = _registered(tmp_path, {HOSTED_VALUES: kept, HOSTED_NMSTATE: ""})
         before = _head(origin)
         publication = await _publish(origin)
         assert publication.changed is False and _head(origin) == before
@@ -341,7 +343,7 @@ class TestPublishing:
         with pytest.raises(ValuesRepoGitError, match="push"):
             await _publish(origin)
         publication = await _publish(origin)
-        assert publication.changed and _show(origin, HOSTED_VALUES) == TEXT
+        assert publication.changed and _show(origin, HOSTED_VALUES) == TEXT and _show(origin, HOSTED_NMSTATE) == ""
         assert _git("log", "--format=%s", "-2", "main", cwd=origin).splitlines()[1] == "concurrent"
 
     async def test_a_push_that_landed_before_its_answer_was_lost_is_met_as_already_so(self, tmp_path, monkeypatch):
@@ -375,3 +377,97 @@ class TestPublishing:
             await _publish(missing, token=TOKEN)
         for excinfo in (unreachable, conflict, folder):
             assert TOKEN not in str(excinfo.value)
+
+
+def _files(origin: Path) -> list[str]:
+    return _git("ls-tree", "-r", "--name-only", "main", cwd=origin).split()
+
+
+def _committed(origin: Path) -> list[str]:
+    return sorted(_git("show", "--name-only", "--format=", "main", cwd=origin).split())
+
+
+class TestNmstate:
+    """A HOSTED cluster gets an empty nmstate/values.yaml beside nncp-pf's whenever it is
+    missing, on every run, however the Segments Manager stood. The operator, 2026-12-07."""
+
+    async def test_a_new_hosted_cluster_gets_both_files_in_one_commit(self, tmp_path):
+        origin = _registered(tmp_path)
+        publication = await _publish(origin, _request())
+        assert (publication.changed, publication.nmstate_path) == (True, HOSTED_NMSTATE)
+        assert publication.commit_sha == _head(origin)
+        assert _committed(origin) == sorted([HOSTED_VALUES, HOSTED_NMSTATE])
+        assert _show(origin, HOSTED_NMSTATE) == "" and _show(origin, HOSTED_VALUES) == TEXT
+
+    async def test_nncp_pf_already_recording_it_still_gets_the_missing_nmstate_alone(self, tmp_path):
+        # A re-run of a cluster published before nmstate, or whose earlier run stopped half-way.
+        origin = _registered(tmp_path, {HOSTED_VALUES: TEXT})
+        publication = await _publish(origin, _request())
+        assert (publication.changed, publication.nmstate_path) == (True, HOSTED_NMSTATE)
+        assert _committed(origin) == [HOSTED_NMSTATE]
+        log = _git("log", "-1", "--format=%s", "main", cwd=origin).strip()
+        assert log == "chore: nmstate values of prod-herzi-site1 on pflex-site1-a [allocate-pflex-segment-workflow]"
+
+    async def test_both_already_there_pushes_nothing(self, tmp_path):
+        origin = _registered(tmp_path, {HOSTED_VALUES: TEXT, HOSTED_NMSTATE: ""})
+        before = _head(origin)
+        publication = await _publish(origin, _request())
+        assert (publication.changed, publication.commit_sha, publication.nmstate_path) == (False, None, None)
+        assert _head(origin) == before
+
+    async def test_an_mce_never_gets_one(self, tmp_path):
+        # The redbull sig deploys nmstate to every MCE from defaults/mces.
+        origin = _registered(tmp_path, {f"{MCE_NMSTATE}/x.txt": "x\n"})
+        publication = await _publish(origin, _request(MCE, cluster="prod-mce-site1-a"))
+        assert (publication.changed, publication.nmstate_path) == (True, None)
+        assert _committed(origin) == [MCE_VALUES]
+
+    async def test_a_file_already_there_is_left_alone_and_not_in_the_commit(self, tmp_path):
+        kept = "# someone's\nfoo: bar\n"
+        origin = _registered(tmp_path, {HOSTED_NMSTATE: kept})
+        publication = await _publish(origin, _request())
+        assert (publication.changed, publication.nmstate_path) == (True, None)
+        assert _show(origin, HOSTED_NMSTATE) == kept and _committed(origin) == [HOSTED_VALUES]
+
+    async def test_a_folder_there_is_a_conflict_and_nothing_is_pushed(self, tmp_path):
+        origin = _registered(tmp_path, {f"{HOSTED_NMSTATE}/x.txt": "x\n"})
+        before = _head(origin)
+        with pytest.raises(NncpValuesConflictError, match="Nothing was pushed"):
+            await _publish(origin, _request())
+        assert _head(origin) == before and HOSTED_VALUES not in _files(origin)
+
+    async def test_nothing_is_written_through_a_link_there(self, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        origin = _registered(tmp_path)
+        seed = tmp_path / "redbull.git-seed"
+        os.symlink(outside, seed / CLUSTER_FOLDER / "nmstate")
+        _git("add", "-A", cwd=seed)
+        _git("-c", "user.name=s", "-c", "user.email=s@t", "commit", "-q", "-m", "a link", cwd=seed)
+        _git("push", "-q", "origin", "HEAD:main", cwd=seed)
+        before = _head(origin)
+        with pytest.raises(NncpValuesConflictError, match="is a symbolic link"):
+            await _publish(origin, _request())
+        assert list(outside.iterdir()) == [] and _head(origin) == before
+
+    async def test_an_nncp_pf_conflict_writes_no_nmstate_either(self, tmp_path):
+        origin = _registered(tmp_path, {HOSTED_VALUES: "cluster_seg: other\n"})
+        with pytest.raises(NncpValuesConflictError):
+            await _publish(origin, _request())
+        assert HOSTED_NMSTATE not in _files(origin)
+
+    async def test_a_push_that_landed_before_its_answer_was_lost_is_met_as_already_so(self, tmp_path, monkeypatch):
+        origin = _registered(tmp_path)
+        real = git_repo.commit_and_push
+
+        async def lands_then_fails(*args, **kwargs):
+            await real(*args, **kwargs)
+            raise ValuesRepoGitError("the connection dropped after the push")
+
+        monkeypatch.setattr(git_repo, "commit_and_push", lands_then_fails)
+        with pytest.raises(ValuesRepoGitError):
+            await _publish(origin, _request())
+        monkeypatch.setattr(git_repo, "commit_and_push", real)
+        landed = _head(origin)
+        retry = await _publish(origin, _request())
+        assert (retry.changed, retry.commit_sha) == (False, None) and _head(origin) == landed

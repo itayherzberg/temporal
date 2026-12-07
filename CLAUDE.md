@@ -2067,11 +2067,24 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `cluster_seg: "111.43.2"` and `segments:` of `- id: <vlan>` / `ip: "<three octets>"`, in the
     array's network order — EVERY address three octets on purpose (the operator: "all segments
     lack the 4th octet"), written by hand as quoted YAML, no marker comment. The registering
-    folder is checked AGAIN in the push's clone. **An existing file is compared on the keys the
+    folder is checked AGAIN in the push's clone. **A HOSTED cluster gets an EMPTY
+    `<cluster folder>/nmstate/values.yaml` whenever it is missing, on EVERY run** (the operator,
+    2026-12-07; `day2_paths.nmstate_values_path`, decided in the limb by the kind): in the same commit
+    as a new nncp-pf file, or ALONE when nncp-pf's already records the allocation — so a re-run fills
+    in a cluster published before nmstate, or one whose earlier run stopped after the attachment.
+    Whatever the Segments Manager already held does not matter: the operator weighed "already
+    allocated = nothing for nmstate" and reversed it the same day, for that reason; do not add a
+    lookup for it. One already there, whatever it holds, is left alone; a symlink or a folder there is
+    `NncpValuesConflictError` before anything is written. NEVER for an MCE: the redbull sig deploys
+    nmstate to every MCE from `defaults/mces/`. Only an activity's result gained a field
+    (`NncpValuesPublication.nmstate_path`, passed on as the result's), so no `workflow.patched()`; a
+    limb predating it sends no key, and a hosted run then WARNS (gated on the key's presence, §5a).
+    **An existing file is compared on the keys the
     run owns** (`cluster_seg`, the `id`/`ip` pairs; other keys and comments left alone): equal is
     success, `changed: false`, nothing pushed; different, a key twice, or unparseable is
-    `NncpValuesConflictError`, NOTHING overwritten (the operator) — the one refusal after the
-    allocation, because it needs the allocation to compare with. The publisher refuses to write
+    `NncpValuesConflictError`, NOTHING overwritten (the operator) — with a folder or a symlink at a
+    hosted cluster's nmstate path, the refusals after the allocation (the first needs the
+    allocation to compare with). The publisher refuses to write
     through a symlink and re-checks the values' shape (`NncpValuesInvalidError`).
   - **One token, no new setting, no chart change** (the operator): the cluster-lifecycle worker's
     existing day2 token (`DAY2_GIT_TOKEN`, else the group token) reads `block` and pushes

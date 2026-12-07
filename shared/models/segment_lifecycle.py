@@ -313,7 +313,8 @@ class DhcpScopeState(BaseModel):
 # The domain's fourth workflow: a cluster's PowerFlex storage networks. Given
 # the csi folder the `block` sig added for a cluster, it allocates the
 # cluster's layer 2 segments on the storage array csi.yaml points at and
-# writes `nncp-pf/values.yaml` for the same cluster in the `redbull` sig.
+# writes `nncp-pf/values.yaml` for the same cluster in the `redbull` sig — and,
+# for a hosted cluster, an empty `nmstate/values.yaml` beside it when missing.
 # Models carrying "Layer2" are the Segments Manager's own shapes (its word for
 # a storage array's networks) and take the vendor as a value; the Csi* and
 # Nncp* ones cross to the cluster-lifecycle limb, which holds the day2 token.
@@ -488,13 +489,17 @@ class NncpValuesRequest(Day2ClusterLocation):
 
 class NncpValuesPublication(BaseModel):
     """The file as it now stands on the redbull sig's default branch.
-    `changed=False` (commit_sha None) means it already recorded exactly these
-    values: nothing was pushed."""
+    `changed=True`: something was pushed, in ONE commit — nncp-pf's file,
+    nmstate's, or both. `changed=False` (commit_sha None): nothing was.
+    `nmstate_path` is the nmstate values file THIS push wrote, None when it
+    wrote none; the limb always emits the key, so its ABSENCE means a limb
+    predating nmstate (the workflow gates on `model_fields_set`, §5)."""
 
     path: str
     branch: str
     changed: bool
     commit_sha: str | None = None
+    nmstate_path: str | None = None
 
 
 class AllocatedPflexSegment(BaseModel):
@@ -511,10 +516,13 @@ class AllocatePflexSegmentResult(BaseModel):
 
     `cluster_segment` is the cluster's layer 3 /24 and `cluster_seg` its
     first three octets as written; `segments` the four storage networks in
-    the array's order. `changed=False` means values.yaml already recorded
-    exactly this (a re-run): nothing was pushed and `commit_sha` is None.
+    the array's order. `changed=False` means git already recorded exactly
+    this (a re-run): nothing was pushed and `commit_sha` is None.
     `warnings` are things a person should look at that do not make the run
     wrong, e.g. no deploy config for nncp-pf in the redbull sig yet.
+
+    `nmstate_path`: the empty nmstate values file this run pushed — a hosted
+    cluster's, only when it was missing (None: nothing pushed for it).
     """
 
     cluster: str
@@ -535,3 +543,4 @@ class AllocatePflexSegmentResult(BaseModel):
     changed: bool
     commit_sha: str | None = None
     warnings: list[str] = Field(default_factory=list)
+    nmstate_path: str | None = None

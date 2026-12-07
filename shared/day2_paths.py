@@ -6,7 +6,9 @@ and an MCE's own operators sit in `sites/<site>/<env>/mces/<mce>/in-cluster/`;
 an operator a sig deploys to a cluster is a folder there (`csi/`, `nncp-pf/`).
 
 allocate-pflex-segment is given the csi folder the `block` sig added and
-writes its sibling, `nncp-pf/values.yaml`, in the `redbull` sig. Both sides of
+writes its sibling, `nncp-pf/values.yaml`, in the `redbull` sig — and, for a
+hosted cluster, an empty `nmstate/values.yaml` beside it when missing (an MCE
+gets nmstate from the sig's `defaults/mces/`). Both sides of
 the boundary need the same rule, so it lives here (the upgrade_layout.py
 precedent): the API edge parses the path ONCE into typed parts carried in the
 run's input, and the cluster-lifecycle limb builds every path it reads or
@@ -33,6 +35,11 @@ CSI_OPERATOR = "csi"
 CSI_FILE = "csi.yaml"
 NNCP_PF_OPERATOR = "nncp-pf"
 NNCP_VALUES_FILE = "values.yaml"
+# Written EMPTY beside a HOSTED cluster's nncp-pf whenever it is missing: its
+# presence deploys the nmstate operator there. Never for an MCE — the redbull
+# sig deploys nmstate to every MCE from `defaults/mces/`.
+NMSTATE_OPERATOR = "nmstate"
+NMSTATE_VALUES_FILE = "values.yaml"
 # The only layer 2 vendor the Segments Manager knows; csi here is PowerFlex's.
 POWERFLEX_VENDOR = "PowerFlex"
 
@@ -184,6 +191,13 @@ def nncp_values_path(*, site: str, env: str, kind: str, mce: str, cluster_folder
     """`<cluster folder>/nncp-pf/values.yaml`, in the redbull sig."""
     folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
     return f"{folder}/{NNCP_PF_OPERATOR}/{NNCP_VALUES_FILE}"
+
+
+def nmstate_values_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
+    """`<cluster folder>/nmstate/values.yaml`, in the redbull sig, beside nncp-pf's.
+    Written for a hosted cluster only; the path is built for either kind."""
+    folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{NMSTATE_OPERATOR}/{NMSTATE_VALUES_FILE}"
 
 
 def nncp_deploy_config_paths(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> list[str]:

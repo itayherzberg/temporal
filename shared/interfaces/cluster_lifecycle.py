@@ -269,18 +269,24 @@ async def inspect_nncp_target(request: NncpTargetRequest) -> NncpTarget:
 async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublication:
     """Write the cluster's `nncp-pf/values.yaml` on the redbull sig's default
     branch: `cluster_seg` and one `id`/`ip` pair per storage network, in the
-    order given.
+    order given. For a HOSTED cluster, also an EMPTY `nmstate/values.yaml`
+    beside it whenever it is missing — in the same commit, or a commit of it
+    alone when nncp-pf's already records these values. Never for an MCE (the
+    sig's `defaults/mces/` deploys nmstate to every MCE). `nmstate_path` on the
+    answer names it when this push wrote it.
 
     ONE fresh clone per attempt holds every check and the push. The
     registering folder is checked again THERE: gone since inspect_nncp_target,
     nothing is created. Idempotent by comparing what the file MEANS: an
     existing file whose `cluster_seg` and `segments` (each `id` and `ip`)
-    equal the request's is success, `changed=False`, nothing pushed — other
-    keys and comments a person added are left alone. Any other content is
-    NncpValuesConflictError; the file is never overwritten.
+    equal the request's is left as it is — other keys and comments a person
+    added too; with nothing else to write, `changed=False`, nothing pushed.
+    Any other content is NncpValuesConflictError; the file is never
+    overwritten. So is a symbolic link or a folder at a hosted cluster's
+    nmstate values.yaml — all before anything is written.
 
     A push the remote rejects (the branch moved) is the retryable
-    ValuesRepoGitError: the retry re-clones and meets its own file as
+    ValuesRepoGitError: the retry re-clones and meets its own files as
     "already so" if the push had landed. Raises Day2PathInvalidError,
     NncpClusterFolderMissingError and NncpValuesConflictError (deterministic,
     non-retryable); ValuesBranchNotFoundError is retried.

@@ -26,6 +26,14 @@ What is this module's, not git's:
     person added are left alone, and then nothing is pushed. Anything else —
     other values, a key written twice, a file that is not one mapping — is
     NncpValuesConflictError: the file is never overwritten.
+  * nmstate: a HOSTED cluster's `<cluster folder>/nmstate/values.yaml` is
+    written EMPTY whenever it is missing — on the first run and on every re-run,
+    whatever the Segments Manager already held (the operator, 2026-12-07) — in
+    the same commit as nncp-pf's file when that one is new too, alone when
+    nncp-pf's already records the allocation. One already there, whatever it
+    holds, is left alone; a symbolic link or a folder there is
+    NncpValuesConflictError, checked before anything is written. Never for an
+    MCE: the redbull sig deploys nmstate to every MCE from `defaults/mces/`.
   * ONE clone per attempt holds the checks and the push. A push the remote
     rejects is the retryable ValuesRepoGitError; the retry re-clones and meets
     its own file as "already so" when the push had landed after all.
@@ -34,6 +42,7 @@ What is this module's, not git's:
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from activities import day1_repo, git_repo
 from activities.cluster_lifecycle import sig_tree
@@ -157,7 +166,8 @@ async def inspect(*, repo_url: str, token: str, request: NncpTargetRequest) -> N
 
 
 async def publish(*, repo_url: str, token: str, request: NncpValuesRequest) -> NncpValuesPublication:
-    """The cluster's nncp-pf/values.yaml on the redbull sig's default branch: written, or already recording this."""
+    """The cluster's nncp-pf/values.yaml on the redbull sig's default branch: written, or already
+    recording this — and, for a hosted cluster, nmstate's empty values.yaml beside it when missing."""
     parts = sig_tree.location(request)
     problem = values_problem(request.cluster_seg, request.segments)
     if problem is not None:
@@ -165,40 +175,77 @@ async def publish(*, repo_url: str, token: str, request: NncpValuesRequest) -> N
     repo = f"{day2_paths.REDBULL_SIG} sig"
     folder = day2_paths.registering_folder(**parts)
     path = day2_paths.nncp_values_path(**parts)
+    wants_nmstate = request.kind == day2_paths.KIND_HOSTED
     branch = await git_repo.default_branch(repo_url=repo_url, token=token, repo=repo)
     async with git_repo.fresh_clone(
         repo_url=repo_url, token=token, repo=repo, prefix="nncp-pf-", branch=branch,
         missing_message=f"the {repo}'s default branch {branch!r} vanished between ls-remote and the clone",
     ) as sig:
-        where = f"{path} in the {repo}"
         if not sig_tree.is_dir(sig.path, folder):
             raise _missing_folder(folder, request.kind, branch)
-        link = sig_tree.link_in(sig.path, path)
-        if link is not None:
-            raise NncpValuesConflictError(f"{where}: `{link}` is a symbolic link — nothing is written through one")
-        target = sig.path / path
-        if target.exists():
-            if not target.is_file() or target.stat().st_size > sig_tree.MAX_FILE_BYTES:
-                raise NncpValuesConflictError(f"{where} exists and is not a values file this workflow can compare")
-            try:
-                existing = target.read_bytes().decode("utf-8")
-            except UnicodeDecodeError:
-                raise NncpValuesConflictError(f"{where} exists and is not UTF-8 text") from None
-            reason = difference(existing, request.cluster_seg, request.segments, path)
-            if reason is not None:
-                raise NncpValuesConflictError(
-                    f"{where} already exists and does not record this allocation: {reason}. Nothing was pushed — "
-                    "the file is never overwritten; correct or remove it there, then run again"
-                )
-            return NncpValuesPublication(path=path, branch=branch, changed=False, commit_sha=None)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(render(request.cluster_seg, request.segments), encoding="utf-8")
+        # Every check before any write: a refusal leaves the clone, and the sig, untouched.
+        nncp_missing = _nncp_missing(sig.path, path, repo, request)
+        nmstate = _nmstate_to_write(sig.path, day2_paths.nmstate_values_path(**parts), repo) if wants_nmstate else None
+        written = []
+        if nncp_missing:
+            target = sig.path / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(render(request.cluster_seg, request.segments), encoding="utf-8")
+            written.append(path)
+        if nmstate is not None:
+            (sig.path / nmstate).parent.mkdir(parents=True, exist_ok=True)
+            (sig.path / nmstate).write_bytes(b"")
+            written.append(nmstate)
+        if not written:
+            return NncpValuesPublication(path=path, branch=branch, changed=False, commit_sha=None, nmstate_path=None)
+        what = "nncp-pf storage networks" if nncp_missing else "nmstate values"
         sha = await sig.commit_and_push(
-            paths=[path],
-            message=(
-                f"chore: nncp-pf storage networks of {request.cluster} on {request.storage_name} "
-                "[allocate-pflex-segment-workflow]"
-            ),
+            paths=written,
+            message=f"chore: {what} of {request.cluster} on {request.storage_name} [allocate-pflex-segment-workflow]",
             author=NNCP_AUTHOR,
         )
-        return NncpValuesPublication(path=path, branch=branch, changed=True, commit_sha=sha)
+        return NncpValuesPublication(path=path, branch=branch, changed=True, commit_sha=sha, nmstate_path=nmstate)
+
+
+def _nncp_missing(root: Path, path: str, repo: str, request: NncpValuesRequest) -> bool:
+    """True when nncp-pf's values file is to be written; False when it already
+    records the request's values. Anything else is NncpValuesConflictError."""
+    where = f"{path} in the {repo}"
+    link = sig_tree.link_in(root, path)
+    if link is not None:
+        raise NncpValuesConflictError(f"{where}: `{link}` is a symbolic link — nothing is written through one")
+    target = root / path
+    if not target.exists():
+        return True
+    if not target.is_file() or target.stat().st_size > sig_tree.MAX_FILE_BYTES:
+        raise NncpValuesConflictError(f"{where} exists and is not a values file this workflow can compare")
+    try:
+        existing = target.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise NncpValuesConflictError(f"{where} exists and is not UTF-8 text") from None
+    reason = difference(existing, request.cluster_seg, request.segments, path)
+    if reason is not None:
+        raise NncpValuesConflictError(
+            f"{where} already exists and does not record this allocation: {reason}. Nothing was pushed — "
+            "the file is never overwritten; correct or remove it there, then run again"
+        )
+    return False
+
+
+def _nmstate_to_write(root: Path, path: str, repo: str) -> str | None:
+    """`path` when the empty nmstate values file is to be written, None when a
+    file is already there (left alone, whatever it holds). A symbolic link on
+    the way or anything but a regular file there is NncpValuesConflictError —
+    raised before the caller writes anything."""
+    where = f"{path} in the {repo}"
+    link = sig_tree.link_in(root, path)
+    if link is not None:
+        raise NncpValuesConflictError(f"{where}: `{link}` is a symbolic link — nothing is written through one")
+    target = root / path
+    if not target.exists():
+        return path
+    if not target.is_file():
+        raise NncpValuesConflictError(
+            f"{where} exists and is not a file. Nothing was pushed — remove it there, then run again"
+        )
+    return None

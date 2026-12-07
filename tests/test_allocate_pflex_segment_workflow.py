@@ -15,6 +15,7 @@ import asyncio
 import uuid
 
 import pytest
+from pydantic import BaseModel
 from temporalio import activity
 from temporalio.client import Client, WorkflowFailureError
 from temporalio.contrib.pydantic import pydantic_data_converter
@@ -97,6 +98,15 @@ _ACTIVITIES = (
 )
 
 
+class _PublicationBeforeNmstate(BaseModel):
+    """NncpValuesPublication as a limb from before nmstate sends it: no `nmstate_path` key."""
+
+    path: str
+    branch: str
+    changed: bool
+    commit_sha: str | None = None
+
+
 def _allocation(cluster: str = f"ocp4-{CLUSTER}", **changes) -> Layer2Allocation:
     fields = {"storage_name": STORAGE, "vendor": "PowerFlex", "site": SITE, "cluster": cluster, "segments": SEGMENTS}
     return Layer2Allocation(**{**fields, **changes})
@@ -113,6 +123,7 @@ def make_mocks(
     read_back: list[Layer2Allocation] | None = None,
     deploy_config: str | None = "operators/nncp-pf/nncp-pf.yaml",
     changed: bool = True,
+    old_limb: bool = False,
 ):
     """The seven activities of both limbs, and a recorder of what each was handed.
 
@@ -183,10 +194,14 @@ def make_mocks(
     @activity.defn
     async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublication:
         _enter("publish_nncp_values", request)
-        return NncpValuesPublication(
-            path=f"{_folder(request)}/nncp-pf/values.yaml", branch="main", changed=changed,
-            commit_sha="e" * 40 if changed else None,
-        )
+        fields = {
+            "path": f"{_folder(request)}/nncp-pf/values.yaml", "branch": "main", "changed": changed,
+            "commit_sha": "e" * 40 if changed else None,
+        }
+        if old_limb:
+            return _PublicationBeforeNmstate(**fields)
+        hosted = request.kind == "hosted" and changed
+        return NncpValuesPublication(**fields, nmstate_path=f"{_folder(request)}/nmstate/values.yaml" if hosted else None)
 
     segment_limb = [find_cluster_allocation, get_layer2_array, allocate_layer2_segments, find_layer2_allocation]
     cluster_limb = [read_csi_folder, inspect_nncp_target, publish_nncp_values]
@@ -277,7 +292,7 @@ class TestTheWholeRun:
             ],
             csi_path=f"{HOSTED_FOLDER}/csi/csi.yaml", csi_branch=BRANCH, csi_revision="c" * 40,
             values_path=f"{HOSTED_FOLDER}/nncp-pf/values.yaml", values_branch="main", changed=True,
-            commit_sha="e" * 40, warnings=[],
+            commit_sha="e" * 40, warnings=[], nmstate_path=f"{HOSTED_FOLDER}/nmstate/values.yaml",
         )
         assert (progress.phase, progress.cluster, progress.storage_name) == ("completed", CLUSTER, STORAGE)
         assert all(len(calls[name]) == 1 for name in _ACTIVITIES), calls
@@ -315,11 +330,21 @@ class TestTheWholeRun:
         assert (result.cluster, result.kind, result.mce) == (MCE_CLUSTER, "mce", MCE_FOLDER)
         assert result.csi_path == f"{IN_CLUSTER_FOLDER}/csi/csi.yaml"
         assert result.values_path == f"{IN_CLUSTER_FOLDER}/nncp-pf/values.yaml"
+        assert result.nmstate_path is None and result.warnings == []
 
     async def test_a_re_run_that_finds_its_file_completes_with_nothing_changed(self):
         _, result, _ = await _run(changed=False)
         assert (result.changed, result.commit_sha) == (False, None)
         assert result.cluster_seg == "111.43.2" and len(result.segments) == 4
+
+    async def test_a_limb_predating_nmstate_is_named_in_a_warning(self):
+        _, result, _ = await _run(old_limb=True)
+        assert result.nmstate_path is None
+        assert len(result.warnings) == 1 and "nmstate/values.yaml" in result.warnings[0]
+
+    async def test_a_limb_predating_nmstate_is_no_warning_for_an_mce(self):
+        _, result, _ = await _run(MCE_INPUT, old_limb=True)
+        assert result.warnings == []
 
     async def test_no_deploy_config_for_nncp_pf_is_a_warning_not_a_failure(self):
         _, result, _ = await _run(deploy_config=None)

@@ -45,8 +45,8 @@
       The <code>block</code> tenant adds a <code>csi</code> folder for a cluster in its day2 sig. One request —
       that folder's <b>path</b> and the <b>branch</b> it is on — attaches the cluster to the PowerFlex storage array
       the folder names, in the Segments Manager, and writes the cluster's four storage networks into
-      <code>nncp-pf/values.yaml</code> for the same cluster in the <code>redbull</code> sig. A hosted cluster or an
-      MCE itself; nothing else.
+      <code>nncp-pf/values.yaml</code> for the same cluster in the <code>redbull</code> sig — for a hosted cluster
+      with an empty <code>nmstate/values.yaml</code> beside it. A hosted cluster or an MCE itself; nothing else.
     </p>
     <div class="facts">
       <div class="fact"><span class="k">Trigger</span><span class="v">POST /workflows/segment-lifecycle/allocate-pflex-segment</span></div>
@@ -207,6 +207,12 @@ segments:
     ip: "10.4.2"</pre>
           <p><code>id</code> is a network's VLAN and <code>ip</code> its /24, in the array's order of networks. Every
           address is three octets on purpose: the fourth is the node's.</p>
+          <p><b>nmstate</b>: a <b>hosted cluster</b> gets an <b>empty</b>
+          <code>&lt;cluster folder&gt;/nmstate/values.yaml</code> beside nncp-pf's whenever it is missing — on every
+          run, however the Segments Manager stood: in the same commit as a new nncp-pf file, alone when nncp-pf's
+          already records the allocation. One already there is left alone, whatever it holds; a folder or a symbolic
+          link there fails the run before anything is written. An MCE never gets one: the redbull sig deploys nmstate
+          to every MCE from <code>defaults/mces/</code>.</p>
           <div class="calls">
             <div class="call nxt"><span class="verb">GIT</span><span class="path">clone the default branch → write → commit → push <em>· the redbull sig · a rejected push is redone from a new clone</em></span></div>
           </div>
@@ -305,7 +311,8 @@ segments:
     "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
     "csi_branch": "add-csi-prod-herzi-site1", "csi_revision": "…",
     "values_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nncp-pf/values.yaml",
-    "values_branch": "main", "changed": true, "commit_sha": "…", "warnings": [] } }</pre>
+    "values_branch": "main", "changed": true, "commit_sha": "…", "warnings": [],
+    "nmstate_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nmstate/values.yaml" } }</pre>
           <p class="note"><b>A pipeline that polls needs its own deadline.</b> An outage of the Segments Manager or
           of GitLab is out-waited, so the run stays RUNNING for as long as the outage lasts.</p>
         </div>
@@ -346,7 +353,7 @@ segments:
           <li><code>Layer2AllocationRejectedError</code> — the Segments Manager refused the request (a name it does not accept, an array of another site or vendor)</li>
           <li><code>SegmentsManagerAuthError</code> — the worker's token</li>
           <li><code>AllocationNotConfirmed</code> — the read-back did not match; nothing written to git</li>
-          <li><code>NncpValuesConflictError</code> — values.yaml already records other values; nothing overwritten. The one refusal that comes after the allocation: it needs the allocation to compare with</li>
+          <li><code>NncpValuesConflictError</code> — values.yaml already records other values; nothing overwritten. Or, for a hosted cluster, a folder or a symbolic link where <code>nmstate/values.yaml</code> goes. The refusals that come after the allocation: the first needs the allocation to compare with</li>
           <li><code>NncpValuesInvalidError</code> — values that are not three octets and VLAN ids (never from the API's own run)</li>
         </ul>
       </div>
@@ -439,7 +446,9 @@ segments:
         <h3>Re-run after completion — nothing changes</h3>
         <p>The Segments Manager returns the same four segments, the read-back verifies them, and the file in the
         redbull sig already records them: the run completes with <code>changed: false</code> and no commit. Comments
-        and other keys someone added to values.yaml are left alone.</p>
+        and other keys someone added to values.yaml are left alone. A hosted cluster missing its
+        <code>nmstate/values.yaml</code> — published before nmstate was written, or whose earlier run stopped half-way
+        — gets it from the re-run, in a commit of its own (<code>changed: true</code>).</p>
       </div>
       <div class="panel warn">
         <h3>What a re-run will not do</h3>

@@ -1130,7 +1130,10 @@ a UPI cluster's is a 422. The run then:
    idempotent per array and cluster): one /24 out of each of its four networks;
 6. reads the allocation back;
 7. writes `<cluster folder>/nncp-pf/values.yaml` on the `redbull` sig's default
-   branch, pushed directly:
+   branch, pushed directly — and, for a hosted cluster, an empty
+   `<cluster folder>/nmstate/values.yaml` whenever it is missing, on every run
+   (one already there is left alone; an MCE never gets one — the sig's
+   `defaults/mces/` deploys nmstate to every MCE):
 
 ```yaml
 cluster_seg: "111.43.2"
@@ -1144,7 +1147,8 @@ The Segments Manager knows the cluster **with** `ocp4-` — its layer 3 segment
 and its array attachment alike (`ocp4-prod-herzi-site1`); the run's own name,
 its workflow id and the git paths stay without it. A
 values.yaml that already records these values is success with nothing pushed
-(`changed: false`); one that records others fails the run, nothing overwritten.
+(`changed: false`) unless a hosted cluster's nmstate file is missing, which the
+re-run adds alone; one that records others fails the run, nothing overwritten.
 The result — the array, `cluster_seg`, the four segments, the commit, any
 warning — is what block's pipeline will check. See the
 [docs page](docs/site/segment-lifecycle/allocate-pflex-segment.html).
@@ -1161,7 +1165,7 @@ result.
 | `POST /workflows/segment-lifecycle/initialize-segment/bulk` | one workflow PER segment |
 | `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
 | `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
-| `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` in the `redbull` sig |
+| `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` (plus, for a hosted cluster, an empty `nmstate/values.yaml`) in the `redbull` sig |
 | `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
 | `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory — a VM's host with its VM (delete-vm as a child, once metal3 let the host go) |
 | `POST /workflows/server-lifecycle/uninstall-server-from-hc` | one workflow PER server in `server_names`: out of its hosted cluster (if a node), ending once its Agent is free — it stays in the MCE (remove-server-from-mce takes it out) |

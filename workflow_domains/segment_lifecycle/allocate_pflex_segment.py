@@ -45,7 +45,9 @@ Shape of the run. Whatever can refuse it without the allocation comes first:
                                    redbull sig's default branch: written, or
                                    already recording exactly this. A file that
                                    records anything else fails the run; it is
-                                   never overwritten.
+                                   never overwritten. A hosted cluster also
+                                   gets an empty nmstate/values.yaml whenever
+                                   it is missing, on every run (the limb's).
 
 Two limbs, by where each credential lives (CLAUDE.md §2): the Segments Manager
 on the segment-lifecycle queue, git on the cluster-lifecycle queue (the day2
@@ -74,7 +76,7 @@ from temporalio.exceptions import ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from shared.consts import CLUSTER_LIFECYCLE_ACTIVITY_QUEUE, SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
-    from shared.day2_paths import CLUSTER_PREFIX, POWERFLEX_VENDOR, REDBULL_SIG
+    from shared.day2_paths import CLUSTER_PREFIX, KIND_HOSTED, POWERFLEX_VENDOR, REDBULL_SIG
     from shared.exceptions import (
         AllocationNotConfirmed,
         AmbiguousAllocationError,
@@ -321,6 +323,13 @@ class AllocatePflexSegmentWorkflow:
         )
 
         warnings = []
+        if request.kind == KIND_HOSTED and "nmstate_path" not in publication.model_fields_set:
+            # A cluster-lifecycle limb from before nmstate (the brain ships first):
+            # it wrote nncp-pf alone. A run on the new limb adds the missing file.
+            warnings.append(
+                f"the {REDBULL_SIG} sig's nmstate/values.yaml for this hosted cluster was not checked: the "
+                "cluster-lifecycle worker predates it. Run again once the worker is updated, and it is added if missing"
+            )
         if target.deploy_config is None:
             warnings.append(
                 f"the {REDBULL_SIG} sig has no deploy config for nncp-pf for this cluster (looked for "
@@ -357,4 +366,5 @@ class AllocatePflexSegmentWorkflow:
             changed=publication.changed,
             commit_sha=publication.commit_sha,
             warnings=warnings,
+            nmstate_path=publication.nmstate_path,
         )

@@ -239,9 +239,10 @@ async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublicati
         repo_url=_settings.day2_sig_repo_url(REDBULL_SIG), token=_settings.day2_token, request=request,
     )
     activity.logger.info(
-        "%s sig, %s: %s %s",
+        "%s sig, %s: %s %s%s",
         REDBULL_SIG, publication.branch,
         f"pushed {publication.commit_sha}" if publication.changed else "already records these values in",
         publication.path,
+        f", with {publication.nmstate_path}" if publication.nmstate_path else "",
     )
     return publication

@@ -123,6 +123,7 @@ class TestPaths:
         assert day2_paths.cluster_folder_path(**HOSTED_PARTS) == folder
         assert day2_paths.csi_file_path(**HOSTED_PARTS) == HOSTED
         assert day2_paths.nncp_values_path(**HOSTED_PARTS) == f"{folder}/nncp-pf/values.yaml"
+        assert day2_paths.nmstate_values_path(**HOSTED_PARTS) == f"{folder}/nmstate/values.yaml"
 
     def test_an_mce_is_registered_by_its_own_folder_and_written_in_in_cluster(self):
         mce = "sites/site1/prod/mces/ocp4-prod-mce-site1-a"
@@ -130,6 +131,7 @@ class TestPaths:
         assert day2_paths.cluster_folder_path(**MCE_PARTS) == f"{mce}/in-cluster"
         assert day2_paths.csi_file_path(**MCE_PARTS) == IN_CLUSTER
         assert day2_paths.nncp_values_path(**MCE_PARTS) == f"{mce}/in-cluster/nncp-pf/values.yaml"
+        assert day2_paths.nmstate_values_path(**MCE_PARTS) == f"{mce}/in-cluster/nmstate/values.yaml"
 
     def test_the_csi_file_path_is_the_path_parsed(self):
         for path in (HOSTED, IN_CLUSTER):
