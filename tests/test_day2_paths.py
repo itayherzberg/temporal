@@ -23,6 +23,11 @@ class TestParsing:
     def test_the_mces_own_in_cluster_folder(self):
         assert parse_csi_path(IN_CLUSTER) == CsiLocation(**MCE_PARTS, cluster="prod-mce-site1-a")
 
+    @pytest.mark.parametrize("env", ["prep", "test", "dev"])
+    def test_every_day2_environment_is_parsed(self, env):
+        path = HOSTED.replace("/prod/", f"/{env}/")
+        assert parse_csi_path(path) == CsiLocation(**{**HOSTED_PARTS, "env": env}, cluster="prod-herzi-site1")
+
     @pytest.mark.parametrize("path", [HOSTED, IN_CLUSTER])
     def test_the_folder_is_accepted_like_its_file(self, path):
         assert parse_csi_path(path.removesuffix("/csi.yaml")) == parse_csi_path(path)
@@ -60,7 +65,7 @@ class TestParsing:
             HOSTED.replace("/csi/csi.yaml", "/nncp-pf/csi.yaml"),  # another operator's folder
             HOSTED.replace("mces", "clusters"),
             HOSTED.replace("sites/", "site/"),
-            HOSTED.replace("/prod/", "/dev/"),  # not an env day2 has
+            HOSTED.replace("/prod/", "/stage/"),  # not an env day2 has
             HOSTED.replace("site1/prod", "../prod"),
             HOSTED.replace("ocp4-prod-herzi-site1", "Ocp4-Prod"),
             HOSTED.replace("ocp4-prod-herzi-site1", ".."),
@@ -104,7 +109,7 @@ class TestPartsAreCheckedAgain:
     @pytest.mark.parametrize(
         "change",
         [
-            {"site": "../x"}, {"site": "a/b"}, {"site": ""}, {"env": "dev"}, {"env": "Prod"}, {"mce": ".."},
+            {"site": "../x"}, {"site": "a/b"}, {"site": ""}, {"env": "stage"}, {"env": "Prod"}, {"mce": ".."},
             {"kind": "upi"}, {"kind": ""}, {"cluster_folder": None}, {"cluster_folder": "a/b"},
             {"cluster_folder": "in-cluster"}, {"cluster_folder": ".."},
         ],

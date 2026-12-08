@@ -1887,7 +1887,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `day2.copy_to_sigs`, on that sig repo's default branch — day2 renders `mastertag` from day1 `main`,
   so a folder created before the merge breaks the sig's whole render (APPLY-DAY2-COPY §4b); the
   env is `day2.env` else the cluster name's first field, cross-checked against the MCE folder's
-  when it is `ocp4-<env>-mce-…`, derived only when there are sigs; (7) LAST, the console SHORTCUT
+  when it is `ocp4-<env>-mce-…`, one of the env folders day2 has (`prod`, `prep`, `test`, `dev`),
+  derived only when there are sigs; (7) LAST, the console SHORTCUT
   (go-link; the operator, 2026-11-15, `ensure_cluster_shortcut`, phase `creating-shortcut`, gated
   `provision-cluster-shortcut`): name = the cluster name without `ocp4-`, URL =
   `CLUSTER_CONSOLE_URL_TEMPLATE` with `{cluster}` = the stem (day1 records no base domain),

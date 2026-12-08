@@ -186,8 +186,30 @@ class TestDay2:
         path = f"sites/site2/mces/{mce}/hostedClusters/ocp4-prod-dok-site2-b.yaml"
         assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce).day2_env == "prod"
 
+    def test_a_dev_cluster_on_a_dev_mce_is_filed_under_dev(self, tmp_path):
+        mce = "ocp4-dev-mce-site2-a"
+        for relative, content in {
+            "sites/configValues.yaml": CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n",
+            "sites/site2/values.yaml": SITE_VALUES,
+            f"sites/site2/mces/{mce}/values.yaml": f"mceName: {mce}\nimagePath: registry.example/ocp\n",
+        }.items():
+            (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / relative).write_text(content)
+        path = f"sites/site2/mces/{mce}/hostedClusters/ocp4-dev-e2e-site2-a.yaml"
+        validated = _validate(tmp_path, EXAMPLE_CLUSTER_FILE, path=path, mce=mce)
+        assert (validated.day2_sigs, validated.day2_env) == (["redbull"], "dev")
+
+    def test_every_day2_environment_is_accepted_when_set_explicitly(self, tmp_path):
+        for env in ("prod", "prep", "test", "dev"):
+            _layers(tmp_path, config_values=CONFIG_VALUES + f"day2:\n  copy_to_sigs: [redbull]\n  env: {env}\n")
+            assert _validate(tmp_path, EXAMPLE_CLUSTER_FILE).day2_env == env
+
+    def test_an_explicit_environment_day2_has_no_folder_for_is_refused(self, tmp_path):
+        _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n  env: stage\n")
+        assert "day2 environment 'stage' is not one of" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE)
+
     @pytest.mark.parametrize("stem", ["ocp4-kubevirt-site2-a1", "ocp4-x"])
-    def test_an_environment_outside_prod_prep_test_is_refused_only_when_there_are_sigs(self, tmp_path, stem):
+    def test_an_environment_outside_the_day2_folders_is_refused_only_when_there_are_sigs(self, tmp_path, stem):
         _layers(tmp_path, config_values=CONFIG_VALUES + "day2:\n  copy_to_sigs: [redbull]\n")
         path = f"sites/site2/mces/{MCE}/hostedClusters/{stem}.yaml"
         assert "set `day2.env`" in _reasons(tmp_path, EXAMPLE_CLUSTER_FILE, path=path)

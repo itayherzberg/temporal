@@ -44,8 +44,9 @@ REQUIRED_OWNER_FIELDS = ("merkaz", "anaf", "mador")
 # carries one would end up with a duplicate top-level key, whose first
 # occurrence YAML silently discards.
 FORBIDDEN_KEYS = ("vlanId", "dhcp_values", "mcConfigMap", "tuningConfigmap", "AutomateAllocation")
-# The environment folders day2 files a cluster under (add-cluster-to-day2.sh).
-DAY2_ENVIRONMENTS = ("prod", "prep", "test")
+# The environment folders day2 files a cluster under (add-cluster-to-day2.sh); the same list
+# as the csi path's shared/day2_paths.ENVS.
+DAY2_ENVIRONMENTS = ("prod", "prep", "test", "dev")
 # The keys the day1 CI chain's injectors append, set aside by same_cluster_file:
 # the rendered MachineConfigs, and the tuning profiles (Tuned, PerformanceProfile)
 # the chain injects from the day1 repo's tuning/ catalogue by the nodepools'
