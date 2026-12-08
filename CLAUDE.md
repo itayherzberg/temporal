@@ -511,7 +511,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   KubeVirt VM's null stays refused). `_DRIVER_BY_VENDOR["STANDALONE"] = "ipmi"`,
   so it PXE-boots through the bullets above; its collected port is Redfish's,
   so the address is always `ipmi://<host>:623`. Its login is NOT a vendor pair:
-  a SEPARATE Secret (`standaloneBmc.credentialsSecret`) mounted as FILES at
+  a SEPARATE Secret (`standaloneBmc.credentialsSecret`, or rendered by the chart from
+  `standaloneBmc.servers` with `create: true` — `stringData` IN GIT, the user's choice
+  2026-12-08, one entry per server on every MCE) mounted as FILES at
   `STANDALONE_BMC_CREDENTIALS_DIR`, two keys per server, `<server>.username` /
   `<server>.password`, the name lowercased (server-scan's spelling accepted too;
   `activities/server_lifecycle/bmc_credentials.py`), read on EVERY install —

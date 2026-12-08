@@ -18,7 +18,7 @@ data:
   TEMPORAL_TLS_CA: /etc/temporal-tls/ca.crt
   TEMPORAL_TLS_SERVER_NAME: {{ .Values.temporal.tls.serverName | default (first (splitList ":" .Values.temporal.host)) | quote }}
   {{- end }}
-  {{- if .Values.standaloneBmc.credentialsSecret }}
+  {{- if include "slw.standaloneBmcSecret" . }}
   STANDALONE_BMC_CREDENTIALS_DIR: /etc/standalone-bmc
   {{- end }}
   {{- with .Values.pxeMap.urls }}

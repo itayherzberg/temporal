@@ -123,12 +123,25 @@ credentials:
 # mounted read-only as files at /etc/standalone-bmc — not envFrom: the worker
 # reads it on every install, so a server's entry added to the Secret is used
 # within the kubelet's sync (about a minute) with no rollout, and no password
-# sits in the process environment. Make it with Sealed Secrets / External
-# Secrets / Vault like the credentials Secret. Empty = no standalone server can
-# be installed on this MCE (BmcCredentialsMissingError, nothing written). The
-# mount is optional, so the worker starts before the Secret exists.
+# sits in the process environment. The mount is optional, so the worker starts
+# before the Secret exists.
+#
+# Either NAME an existing Secret (`credentialsSecret`, made by Sealed Secrets /
+# External Secrets / Vault), or let the chart RENDER it (`create: true`) from
+# `servers` — one entry per server, the chart writing the two keys, the name
+# lowercased. Not both. With `create` the logins are in this file, so in git.
+# Neither = no standalone server can be installed on this MCE
+# (BmcCredentialsMissingError, nothing written).
 standaloneBmc:
   credentialsSecret: ""
+  create: false
+  servers: {}
+  #  ocp-c200-mtl-five-sa0001:
+  #    username: ADMIN
+  #    password: "..."
+  #  ocp-c200-mtl-five-sa0002:
+  #    username: ADMIN
+  #    password: "..."
 
 # Namespaces on THIS cluster where the worker may create install resources —
 # the InfraEnv namespaces. One Role + RoleBinding is rendered in each; the

@@ -426,7 +426,29 @@ with, the image that reads them.
 A STANDALONE machine (server-scan's standalone Redfish collector) is installed
 over IPMI on port 623 and PXE-boots like a UCS blade, so its site needs a
 `pxeMap.urls` entry and the MCE must reach its BMC on UDP 623. Its login is its
-own, kept in a second Secret, two keys per server, the name lowercased:
+own, kept in a second Secret, two keys per server, the name lowercased. Either
+the chart renders it from values — in git, as `stringData` — one entry per
+server:
+
+```yaml
+standaloneBmc:
+  create: true
+  servers:
+    ocp-c200-mtl-five-sa0001:
+      username: ADMIN
+      password: "..."
+    ocp-c200-mtl-five-sa0002:
+      username: ADMIN
+      password: "..."
+```
+
+which renders Secret `<release>-standalone-bmc` (`server-lifecycle-worker-standalone-bmc`)
+with `ocp-c200-mtl-five-sa0001.username`, `….password`, and so on. A later
+server is one more entry. The render fails on an entry without both fields, on
+a name that is no server name, and on `create` together with `credentialsSecret`.
+
+Or name a Secret made outside the chart (Sealed Secrets, External Secrets,
+Vault, `oc create secret`):
 
 ```bash
 oc -n redbull-workflows create secret generic standalone-bmc-credentials \
@@ -440,7 +462,7 @@ standaloneBmc:
   credentialsSecret: standalone-bmc-credentials
 ```
 
-The chart mounts it read-only at `/etc/standalone-bmc` (no `subPath`, mode
+Either way the chart mounts it read-only at `/etc/standalone-bmc` (no `subPath`, mode
 0400, optional) and sets `STANDALONE_BMC_CREDENTIALS_DIR`. The worker reads it on
 every install, so an entry added to the Secret is used once the kubelet syncs the
 mount (about a minute). Files and not `envFrom` on purpose: env would be one
@@ -560,7 +582,9 @@ temporal task-queue describe \
 | `serverScan.url` | yes | server-scan base URL including `/api/v1` |
 | `pxeMap.urls` | | Site → PXE VM base URL, for IPMI (UCS, STANDALONE) servers |
 | `credentials.existingSecret` | | Secret with server-scan token, BMC credentials, PXE token, day1 token |
-| `standaloneBmc.credentialsSecret` | | A SEPARATE Secret of STANDALONE servers' own BMC logins, `<server>.username` / `<server>.password`, mounted at `/etc/standalone-bmc`; empty = no STANDALONE install on this MCE |
+| `standaloneBmc.credentialsSecret` | | A SEPARATE Secret of STANDALONE servers' own BMC logins, `<server>.username` / `<server>.password`, mounted at `/etc/standalone-bmc`; empty (and no `create`) = no STANDALONE install on this MCE |
+| `standaloneBmc.create` | `false` | Render that Secret from `standaloneBmc.servers` instead (`<release>-standalone-bmc`, `stringData`, in git); not with `credentialsSecret` |
+| `standaloneBmc.servers` | `{}` | With `create`: `<server name>: {username, password}`, one entry per STANDALONE server |
 | `day1.repoUrl` | | update-nodepool's day1 repo, `https://`; empty = update-nodepool refused on this MCE |
 | `day1.validateCommand` | | Run in the clone before the replicas push |
 | `day1.tokenSecret.name` / `.key` | | An existing Secret holding `DAY1_GIT_TOKEN`, instead of the credentials Secret |

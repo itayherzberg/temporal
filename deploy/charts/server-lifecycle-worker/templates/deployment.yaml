@@ -67,14 +67,14 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-          {{- if or .Values.temporal.tls.enabled .Values.standaloneBmc.credentialsSecret }}
+          {{- if or .Values.temporal.tls.enabled (include "slw.standaloneBmcSecret" .) }}
           volumeMounts:
             {{- if .Values.temporal.tls.enabled }}
             - name: temporal-ca
               mountPath: /etc/temporal-tls
               readOnly: true
             {{- end }}
-            {{- if .Values.standaloneBmc.credentialsSecret }}
+            {{- if include "slw.standaloneBmcSecret" . }}
             # STANDALONE servers' own BMC logins, `<server>.username` /
             # `<server>.password`: read per install, so no subPath (a subPath
             # mount never sees the Secret change).
@@ -85,17 +85,17 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if or .Values.temporal.tls.enabled .Values.standaloneBmc.credentialsSecret }}
+      {{- if or .Values.temporal.tls.enabled (include "slw.standaloneBmcSecret" .) }}
       volumes:
         {{- if .Values.temporal.tls.enabled }}
         - name: temporal-ca
           configMap:
             name: {{ include "slw.fullname" . }}-temporal-ca
         {{- end }}
-        {{- if .Values.standaloneBmc.credentialsSecret }}
+        {{- if include "slw.standaloneBmcSecret" . }}
         - name: standalone-bmc
           secret:
-            secretName: {{ .Values.standaloneBmc.credentialsSecret }}
+            secretName: {{ include "slw.standaloneBmcSecret" . }}
             defaultMode: 0400
             # The worker starts before the Secret exists; a STANDALONE install
             # then fails at its credentials check, nothing written.
