@@ -2002,7 +2002,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   them: `block` deploys its `csi` operator to a cluster by adding `<cluster folder>/csi/` in its
   sig, each such cluster then needs the array's four VLANs on its nodes (the `redbull` tenant's
   operator `nncp-pf`), and nobody allocated the networks or wrote that operator's values. Block's
-  CI will call the route and read the run's result (NOT built here). The pieces that are decisions:
+  CI starts it (`deploy/block-sig-ci/`, the bullet "Block's pipeline" below). The pieces that are decisions:
   - **The name says PowerFlex, the activities say layer 2.** Everything about the run is that
     vendor's (the csi folder, four networks, nncp-pf); the Segments Manager activities under it
     keep the manager's own word and take the vendor as a value (`get_layer2_array`,
@@ -2108,6 +2108,115 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   - **Deploy order**: the Segments Manager (layer 2 routes) → the brain → both limbs (CI's
     order). A limb that lags answers "activity not registered" and the run waits; a Segments
     Manager without the routes is waited for too.
+  - **Block's pipeline starts it: `deploy/block-sig-ci/`** (with the operator 2026-12-07), the
+    `block` sig's TENANT CI job, KEPT AND TESTED HERE (`tests/test_block_ci_allocate_pflex.py`,
+    against the workflow's own path, id and storage-name rules) and copied into that repo as is
+    (`deploy/` is in `.dockerignore`: no image). **Where it runs is the platform's, not ours**
+    (the operator, 2026-12-08, from the air-gap's export `stack-export/charts/sigs-block/`): each
+    sig repo's `.gitlab-ci.yml` is the PLATFORM's (CODEOWNERS), runs pipelines for MERGE REQUESTS
+    ONLY (a plain push, the merge to `main` included, makes none) and ends with `tenant-ci`
+    (`.post`, `strategy: depend`) running the TENANT's `.gitlab-ci-tenant.yml` as a CHILD pipeline,
+    after the platform's lints passed. So the job is INLINE in `.gitlab-ci-tenant.yml` (replacing
+    block's `tenant-noop` placeholder), its rule the child-pipeline one
+    (`$CI_PIPELINE_SOURCE =~ /^(pipeline|child_pipeline|parent_pipeline)$/`), and NO
+    `rules:changes`: a child whose only job is dropped is EMPTY, which fails `tenant-ci` and blocks
+    every merge request — the script decides, and ends green in seconds without a csi.yaml. Its
+    script is `scripts/allocate_pflex_segment.py`, where the ocp sig keeps its tenant scripts
+    (a top-level `ci/` would have broken nothing either: no day2 ApplicationSet reads the repo's
+    root — they are anchored on `sites/…` and `defaults/…` — the lints scan `sites/`, `defaults/`
+    and `operators/`, and the platform's `ci/default.yml` only looks for `ci/path-lint.sh`;
+    `scripts/` is the sigs' own convention), stdlib-only Python 3.10 (no pip in the air-gap),
+    modelled on day1's removed `scripts/allocate_segment.py`. A child of a merge-request pipeline
+    has NO `CI_COMMIT_BRANCH`: the branch is `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME` and "added" is
+    measured against `CI_MERGE_REQUEST_TARGET_BRANCH_NAME` (both reach the child — seen in the lab
+    below), `CI_COMMIT_BRANCH` / `CI_DEFAULT_BRANCH` only as fallbacks for a run by hand; a merge
+    request from a FORK is refused (the workflow reads the branch in block itself; the source
+    project is compared with `CI_MERGE_REQUEST_PROJECT_ID`, the target — a fork's pipeline runs
+    in the fork, where `CI_PROJECT_ID` IS the source). The URL variables must not be Protected
+    (a feature branch's pipeline gets none). The export is
+    SANITIZED (`ocp4-` reads `cluster-`, the registry and host are rewritten): its tag
+    `824-shared-runners` is shipped as the tag of block's other jobs, to be checked there.
+    (The first version, 2026-12-07, was a root `.gitlab-ci.yml` for BRANCH pipelines with a
+    `rules:changes` gate — it would never have run in the air-gap; do not go back to it.)
+    The decisions, the operator's:
+    - **Only a csi.yaml the branch ADDS** (`git diff --no-renames --diff-filter=A
+      origin/<target>...HEAD`; in a merged-results pipeline HEAD is the merge commit and the diff
+      is still the branch's): an edit to one already on the default branch starts nothing (a
+      move to another cluster folder is an add there). The two served shapes only; a UPI one is
+      LOGGED AND IGNORED (green), any other refusal of the edge (422) fails the job.
+    - **CHECKED BEFORE STARTED, in the Segments Manager** (its GETs are public: the job holds no
+      token), because the workflow itself does NOT short-circuit — a re-run repeats all seven
+      steps (`changed: false`) and can still fail. A file stays "added" on every push of its
+      branch, so the check is what stops the second push from starting it again. SKIP only when
+      `ocp4-<cluster>` is on THE array csi.yaml names AND the cluster's last run
+      (`GET /workflows/runs/<id>`) is COMPLETED or none on record (404 there; in the poll loop a
+      404 is "not visible yet"); RUNNING is waited for; a FAILED / CANCELED / TERMINATED /
+      TIMED_OUT last run is started AGAIN — a run that allocated and then failed (an
+      `NncpValuesConflictError`) leaves the cluster attached without its values, and the next
+      push after the fix must still run it. The workflow is NOT changed to short-circuit (the
+      operator): its full re-run is what repairs that case.
+    - **The check FAILS OPEN**: whatever it cannot prove (the Segments Manager or the runs API
+      unreadable, a csi.yaml its LINE read is unsure of, the cluster on no array or on ANOTHER)
+      starts the run, and the workflow gives the real answer. It re-implements none of the
+      workflow's refusals.
+    - **Many clusters, ONE job**: every run started first, then all polled together; every
+      outcome printed, the job failing at the end if any failed, was refused or is still
+      RUNNING at `PFLEX_TIMEOUT_SECONDS` (1800; the run goes on and the next pipeline waits for
+      it). A 409 is adopted by the deterministic id; a lost start is retried and lands as a 409.
+    - **Accepted limit**: once a csi.yaml is on the default branch it is never "added" again, so a
+      merge request merged with a failed run needs the route called by hand. A red job fails the
+      merge request's pipeline (`strategy: depend`), and GitLab's "Pipelines must succeed" makes
+      that a block: every merge request of a sig repo has a pipeline, so the setting stops nothing
+      else (the README recommends it).
+    - Variables: `WORKFLOWS_API_URL`, `SEGMENTS_MANAGER_URL` (required), `PFLEX_CI_IMAGE` (default
+      day1's air-gap `xxx/redbull-docker/quay.io/python-git-yq:3.10-slim` — `xxx/` as day1's file
+      writes it, to be replaced; it needs git, so the ocp sig's `python:3.11-alpine` will not do),
+      `PFLEX_TIMEOUT_SECONDS`, `PFLEX_POLL_SECONDS`, `PFLEX_CI_TLS_VERIFY` (off by default, as
+      day1's client); runner tag `824-shared-runners` (above).
+    - **THE 2026-12-07 LAB (cluster-qcl8n) ran the FIRST, branch-pipeline version** (its logic —
+      the skip rule, many clusters, fail-open, the deadline — is unchanged since; its gate and
+      `ci_must_pass` findings belong to that shape): `sigs/block` on the cluster's
+      GitLab (19.5.3) with these files on `main`, a project runner installed for it (chart
+      `gitlab/gitlab-runner` 0.95.2, Kubernetes executor, namespace `gitlab-runner`, left in
+      place), job image `python:3.10`, the runs on the platform's deployed release (main 14b5422)
+      and its Segments Manager, fixtures `ocp4-prod-cilab-*` created and removed. Proven: a
+      README-only branch gets no pipeline (the `compare_to` gate) and `main` none; one new hosted
+      csi.yaml → COMPLETED, values committed, the array listing `ocp4-<cluster>`; the next push of
+      that branch → SKIPPED, no run; three at once (two sites, an MCE's `in-cluster`) →
+      three runs, all green; one of two with no `redbull` folder → that one FAILED, the other
+      COMPLETED, the job red with both; a cluster allocated by hand earlier → SKIPPED; an edit to a
+      csi.yaml already on `main` → no run; a cluster on another array → started,
+      `Layer2ClusterOnAnotherArrayError`, red; a conflicting values.yaml → red, and after the file
+      was removed the next push started it again ("last run FAILED") → green; one cluster from two
+      branches at once → one run, the second job waiting on it, both green; a 5-s deadline → red,
+      the run going on, the next push SKIPPED; the Segments Manager unreachable → started anyway,
+      `changed: false`, green; a merge request → no second pipeline; with "Pipelines must succeed"
+      on, a README-only branch's merge request (no pipeline) → blocked, `ci_must_pass`. Learned there: a GitLab RETRY
+      keeps the pipeline's variables (a retried 5-s-deadline job fails the same way — push again);
+      `ci.skip` creates a `skipped` pipeline; the runner chart on OpenShift needs its fixed UID and
+      fsGroup nulled and `HOME` pointed at its config volume, and job pods `HOME=/tmp`, or git
+      cannot write its config under the random UID. The lab's own trouble, not the pipeline's: one
+      cluster-lifecycle pod's connections to the GitLab Route intermittently timed out (130 s), so
+      several runs took minutes — out-waited, as designed.
+    - **THE 2026-12-08 LAB (cluster-qcl8n) ran THIS shape**: `sigs/block` `main` given a LAB COPY of
+      the export's admin `.gitlab-ci.yml` (the same `workflow:rules`, `fetch-ci` → `default`
+      child from its artifact → `tenant-ci` in `.post`; `fetch-ci` copies a stand-in
+      `lab-platform-ci/default.yml` — one path-lint job with the platform's rules, failing on a
+      `LINT-FAIL` file — instead of cloning argocd-day2-platform; public images), this tenant file
+      and `scripts/`, the runner given the tag `824-shared-runners` too; runs on the deployed
+      release. Proven: a plain push (to `main` or a branch) makes NO pipeline; a merge request
+      adding no csi.yaml → the child job green, "nothing to allocate" (the child is never empty);
+      in the child `CI_PIPELINE_SOURCE=parent_pipeline`, `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`,
+      `_TARGET_BRANCH_NAME`, `_IID`, `_SOURCE_PROJECT_ID` present and `CI_COMMIT_BRANCH` ABSENT (the
+      first version's script would have refused); one new hosted csi.yaml → COMPLETED on the
+      merge request's branch, values committed; the next push to it → SKIPPED; one of two with no
+      `redbull` folder → that one FAILED, the other COMPLETED, the job, the `tenant-ci` bridge and
+      the merge request's pipeline all `failed`; the platform's lint failing → `tenant-ci`
+      SKIPPED, nothing started; with "Pipelines must succeed" on, the red merge request
+      `ci_must_pass` and a green one `mergeable` (the setting restored to off). NOT proven there:
+      a merged-results pipeline (every lab pipeline was `detached`; covered by a unit test that
+      checks out the merge commit), a fork, the air-gap's image and runner tag, and the real
+      admin file (the export is sanitized, and sig-3's already differs from block's).
   - **THE 2026-12-06 LAB (cluster-qcl8n) ran the branch against a real GitLab and a real
     Segments Manager**: the branch's brain, API and both limbs run locally on their own
     Temporal dev server (the platform's release there polls the same activity queues without
@@ -2915,8 +3024,8 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   ASYNC: the path is parsed at the edge into the run's typed parts (a UPI path, any other path,
   a branch that is no plain branch name: 422), the id is `allocate-pflex-segment-<cluster without
   ocp4->`, and a second request while that cluster's run is going is a 409 WHATEVER its branch.
-  Block's pipeline polls the run and reads its result; it needs its own deadline, since an outage
-  is out-waited (§4).
+  Block's tenant CI (`deploy/block-sig-ci/`, §4) starts it per csi.yaml a merge request ADDS, polls the runs
+  and reads their results, with its own deadline, since an outage is out-waited.
   `POST /workflows/cluster-lifecycle/provision-cluster?cluster=<name>&mce=<folder>` is ASYNC and its
   BODY IS THE HOSTED-CLUSTER YAML (`Content-Type: application/yaml`; Swagger's "Try it out" shows
   the slim example to edit): the edge refuses only what could not be a cluster file (empty, over

@@ -1,0 +1,43 @@
+# ============================================================
+# block's tenant CI: allocate-pflex-segment for every csi.yaml a merge request ADDS
+# ============================================================
+# Included ONLY as a child pipeline by .gitlab-ci.yml's tenant-ci trigger job (.post stage,
+# strategy: depend), which the platform runs for merge requests only — so this runs once per
+# merge-request pipeline, after the platform checks passed, and a red job here makes the merge
+# request's pipeline red (with "Pipelines must succeed" on, that blocks the merge). See
+# scripts/README.md.
+#
+# Keep this file a valid child config: `stages:` naming every job's stage, at least one
+# visible job, and on every job the child-pipeline rule below (a rules-less job is dropped in
+# this child, and an EMPTY child fails tenant-ci). For the same reason, no `rules:changes`:
+# if it dropped the job the child would be empty. A merge request that adds no csi.yaml ends
+# green in seconds instead.
+#
+# Required CI/CD variables (Settings -> CI/CD -> Variables): WORKFLOWS_API_URL,
+# SEGMENTS_MANAGER_URL, NOT Protected (a feature branch's pipeline gets no protected variable).
+# No token: the workflows API has none, the Segments Manager's reads are public.
+#
+# The source of truth for this file and scripts/allocate_pflex_segment.py is the workflows
+# repo, deploy/block-sig-ci/, where they are tested.
+# ============================================================
+
+stages:
+  - allocate-pflex-segment
+
+allocate-pflex-segment:
+  stage: allocate-pflex-segment
+  rules:
+    - if: $CI_PIPELINE_SOURCE =~ /^(pipeline|child_pipeline|parent_pipeline)$/
+  # The runner tag of this repo's other CI jobs (the admin .gitlab-ci.yml's).
+  tags:
+    - 824-shared-runners
+  # Python 3.10+ AND git (the script diffs the branch against the target). Replace `xxx/`
+  # with the internal registry, or set the PFLEX_CI_IMAGE CI/CD variable.
+  image: $PFLEX_CI_IMAGE
+  variables:
+    PFLEX_CI_IMAGE: "xxx/redbull-docker/quay.io/python-git-yq:3.10-slim"
+    GIT_DEPTH: "0"
+  interruptible: false
+  timeout: 45m
+  script:
+    - python3 scripts/allocate_pflex_segment.py

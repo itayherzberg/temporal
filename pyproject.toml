@@ -51,6 +51,9 @@ ignore_names = [
     # temporalio's ActivityEnvironment (on_heartbeat), uvicorn's Server (should_exit),
     # pytest (pytestmark); rpc_timeout is the SDK's keyword a fake handle accepts.
     "api_key", "retries", "on_heartbeat", "should_exit", "pytestmark", "rpc_timeout",
+    # http.server calls a request handler's methods by name (the fake services of
+    # tests/test_block_ci_allocate_pflex.py).
+    "do_GET", "do_POST", "log_message",
     # Unconfirmed, the owner decides: add-server-to-mce's `_VmInstall.nmstate_sent` is
     # written before its create, as the class's write-ahead record says, and read by
     # nothing (`secret_sent` and `bmh_sent` are).

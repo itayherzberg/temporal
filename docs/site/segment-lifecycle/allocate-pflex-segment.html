@@ -244,7 +244,7 @@ segments:
       <div class="eyebrow">HTTP surface</div>
       <h2>How you start it and how you watch it</h2>
       <p class="lede">Served by <code>workflows-orchestrator-api</code> (Swagger at <code>/docs</code>). Starting is
-      async: a 202 says a run began, not that it worked. The caller — block's pipeline, once it exists — polls the
+      async: a 202 says a run began, not that it worked. The caller is normally block's own pipeline (below), which polls the
       run and reads its result.</p>
     </div>
 
@@ -458,7 +458,50 @@ segments:
     </div>
   </section>
 
+  <!-- ======================= BLOCK'S CI ======================= -->
+  <section id="block-ci">
+    <div class="sec-head">
+      <div class="eyebrow">Who starts it</div>
+      <h2>Block's merge requests start it for every csi.yaml they add</h2>
+      <p class="lede">A sig repo's pipeline is the platform's: it runs for merge requests only, and its last job,
+      <code>tenant-ci</code>, runs the tenant's <code>.gitlab-ci-tenant.yml</code> as a child pipeline once the
+      platform's lints passed. Block's tenant file holds one job, <code>allocate-pflex-segment</code>, running
+      <code>scripts/allocate_pflex_segment.py</code>. Both are kept, and tested, in this repo
+      (<code>deploy/block-sig-ci/</code>) and copied into the block repo as they are.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel ok">
+        <h3>What one merge request pipeline does</h3>
+        <p>It lists the <code>csi.yaml</code> files the merge request's branch <b>adds</b> compared with its target,
+        <code>main</code> (from where it left <code>main</code>). A merge request that adds none ends green in seconds. An edit to one already on <code>main</code> starts nothing, and a UPI cluster's is
+        ignored. Then, for each file:</p>
+        <ul>
+          <li><b>Check first.</b> If the Segments Manager shows <code>ocp4-&lt;cluster&gt;</code> already on the array
+          csi.yaml names, and the cluster's last run here did not fail, nothing is started (<code>SKIPPED</code>).
+          The read is public, so the job needs no token.</li>
+          <li><b>Start.</b> Every remaining file is started at once, with <code>branch</code> = the merge request's
+          source branch.
+          A 409 means a run is already going, and the job waits for that run.</li>
+          <li><b>Wait.</b> All runs are polled together, up to 30 minutes. The job fails if any run fails, is refused,
+          or is still running at the deadline. Every run's outcome is printed either way, and a red job makes the
+          merge request's pipeline red.</li>
+        </ul>
+      </div>
+      <div class="panel warn">
+        <h3>The check only saves a run. It never decides.</h3>
+        <p>If the check cannot prove the cluster is done, the run is started, and the workflow gives the real
+        answer. That covers the Segments Manager being unreadable, a csi.yaml it does not understand, a cluster on
+        no array, and a cluster on another array. A cluster whose run failed is started again by the next push to
+        the merge request, so fixing the cause and pushing is enough. Once a csi.yaml is on <code>main</code> it is
+        never "added" again, so a merge request with a red pipeline must not be merged. GitLab's "Pipelines must
+        succeed" enforces that, and blocks nothing else: every merge request of a sig repo has a pipeline.</p>
+      </div>
+    </div>
+  </section>
+
   <footer>
+    <span>deploy/block-sig-ci/scripts/allocate_pflex_segment.py</span>
     <span>workflow_domains/segment_lifecycle/allocate_pflex_segment.py</span>
     <span>workflow_domains/segment_lifecycle/layer2_values.py</span>
     <span>activities/segment_lifecycle/layer2_api.py</span>

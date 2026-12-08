@@ -1150,8 +1150,22 @@ values.yaml that already records these values is success with nothing pushed
 (`changed: false`) unless a hosted cluster's nmstate file is missing, which the
 re-run adds alone; one that records others fails the run, nothing overwritten.
 The result — the array, `cluster_seg`, the four segments, the commit, any
-warning — is what block's pipeline will check. See the
+warning — is what block's pipeline checks. See the
 [docs page](docs/site/segment-lifecycle/allocate-pflex-segment.html).
+
+**Block's merge requests start it.** `deploy/block-sig-ci/` is the `block` sig's tenant CI
+job (`.gitlab-ci-tenant.yml`, which the platform's pipeline runs as a child for every merge
+request) and its script (`scripts/`), kept and tested here
+(`tests/test_block_ci_allocate_pflex.py`) and copied into that repo. On every merge request
+pipeline it does the following:
+
+1. It takes the `csi.yaml` files the merge request's branch **adds** compared with `main`.
+2. It skips a cluster the Segments Manager already shows on the array that csi.yaml names,
+   unless the cluster's last run failed.
+3. It starts the rest together and waits for them.
+4. It fails when any run fails.
+
+Its variables and rules are in `deploy/block-sig-ci/scripts/README.md`.
 
 ## API
 
