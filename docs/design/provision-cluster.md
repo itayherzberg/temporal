@@ -77,7 +77,7 @@ guarantee by observing the merge: `registering-day2` runs only after
 The environment folder is `day2.env` from the merged value layers, else the
 cluster name's first field (`ocp4-prod-iac-site2-a` → `prod`), cross-checked
 against the MCE folder's when it is `ocp4-<env>-mce-…`; one of `prod`, `prep`,
-`test`; derived only when `day2.copy_to_sigs` lists a sig. The push goes to the
+`test`, `dev`; derived only when `day2.copy_to_sigs` lists a sig. The push goes to the
 sig repo's default branch (read from `ls-remote --symref`), bypassing the sig's
 merge-request lint by design, as `add-cluster-to-day2.sh` did; a folder already
 there is success.

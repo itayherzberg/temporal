@@ -231,7 +231,7 @@ class TestReadingABranch:
 class TestARequestThatCouldNotNameOneFolder:
     @pytest.mark.parametrize(
         "change",
-        [{"site": "../../etc"}, {"env": "dev"}, {"mce": "a/b"}, {"kind": "upi"}, {"cluster_folder": ".."},
+        [{"site": "../../etc"}, {"env": "stage"}, {"mce": "a/b"}, {"kind": "upi"}, {"cluster_folder": ".."},
          {"cluster_folder": "in-cluster"}],
     )
     async def test_bad_parts_are_refused_before_any_git_call(self, tmp_path, change):

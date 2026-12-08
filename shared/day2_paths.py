@@ -46,7 +46,9 @@ POWERFLEX_VENDOR = "PowerFlex"
 KIND_HOSTED = "hosted"
 KIND_MCE = "mce"
 KINDS = (KIND_HOSTED, KIND_MCE)
-ENVS = ("prod", "prep", "test")
+# The environment folders day2 has (its render check refuses any other); the same list as
+# provision-cluster's DAY2_ENVIRONMENTS (activities/cluster_lifecycle/cluster_values.py).
+ENVS = ("prod", "prep", "test", "dev")
 IN_CLUSTER = "in-cluster"
 CLUSTER_PREFIX = "ocp4-"
 
