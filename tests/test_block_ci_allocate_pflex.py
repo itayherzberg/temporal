@@ -24,14 +24,26 @@ from shared import day2_paths
 from shared.workflow_ids import allocate_pflex_segment_workflow_id
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "block-sig-ci" / "scripts" / "allocate_pflex_segment.py"
-_spec = importlib.util.spec_from_file_location("block_ci_allocate_pflex", _SCRIPT)
-ci = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = ci  # dataclasses look their module up there
-_writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-try:  # no __pycache__ beside the script: deploy/block-sig-ci/ is copied into block as is
-    _spec.loader.exec_module(ci)
-finally:
-    sys.dont_write_bytecode = _writes_bytecode
+
+
+def load_script(path: Path, name: str):
+    """A block CI script as the job runs it: its own folder first on the import path (pflex_ci)."""
+    folder = str(path.parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up there
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:  # no __pycache__ beside the scripts: deploy/block-sig-ci/ is copied into block as is
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+ci = load_script(_SCRIPT, "block_ci_allocate_pflex")
+common = sys.modules["pflex_ci"]
 
 HOSTED = "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-cilab-1-site1/csi/csi.yaml"
 HOSTED_2 = "sites/site2/prod/mces/ocp4-prod-mce-site2-a/ocp4-prod-cilab-2-site2/csi/csi.yaml"
@@ -41,8 +53,8 @@ UPI = "sites/site1/prod/upi/ocp4-prod-upi-site1/csi/csi.yaml"
 
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch):
-    monkeypatch.setattr(ci, "START_BACKOFF_CAP_SECONDS", 0.0)
-    monkeypatch.setattr(ci.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(common, "START_BACKOFF_CAP_SECONDS", 0.0)
+    monkeypatch.setattr(common.time, "sleep", lambda _s: None)
 
 
 # --- what it derives, against the workflow's own code ---------------------------------
@@ -153,9 +165,10 @@ def _handler(fake: Fake):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            fake.starts.append(body)
+            workflow = urlparse(self.path).path.rsplit("/", 1)[-1]  # allocate- or release-pflex-segment
+            fake.starts.append({**body, "workflow": workflow})
             cluster = day2_paths.parse_csi_path(body["csi_path"]).cluster
-            workflow_id = allocate_pflex_segment_workflow_id(cluster)
+            workflow_id = f"{workflow}-{cluster}"
             status, run = fake.on_start.get(body["csi_path"], (202, [{"status": "COMPLETED", "result": {}}]))
             if status == 202:
                 fake.runs[workflow_id] = list(run)
@@ -276,7 +289,7 @@ def test_several_clusters_run_together_and_one_failure_reports_all(fake, block_r
     assert ci.main(files, _env(fake)) == 1
     out = capsys.readouterr().out
     assert len(fake.starts) == 3  # every run started before any was waited for
-    assert all(s["branch"] == "add-csi" for s in fake.starts)
+    assert all(s["branch"] == "add-csi" and s["workflow"] == "allocate-pflex-segment" for s in fake.starts)
     assert "COMPLETED  ocp4-prod-cilab-1-site1" in out and "commit abc" in out
     assert "COMPLETED  ocp4-prod-cilab-2-site2" in out and "WARNING: no nncp-pf deploy config" in out
     assert f"FAILED     ocp4-prod-mce-cilab-site2-a ({mce_id})" in out and "NncpClusterFolderMissingError" in out
@@ -416,18 +429,37 @@ def _ci_yaml(name):
     return yaml.safe_load((_CI_DIR / name).read_text(encoding="utf-8"))
 
 
+def _jobs(tenant: dict) -> dict:
+    """The visible jobs, each with its `extends` template folded in as GitLab merges it."""
+    jobs = {}
+    for name, job in tenant.items():
+        if name in ("stages", "variables", "default") or name.startswith("."):
+            continue
+        merged = {}
+        for template in ([job["extends"]] if isinstance(job.get("extends"), str) else job.get("extends", [])):
+            assert template.startswith("."), f"{name} extends a visible job"
+            merged.update(tenant[template])
+        merged.update({k: v for k, v in job.items() if k != "extends"})
+        jobs[name] = merged
+    return jobs
+
+
 def test_the_tenant_file_is_a_valid_child_config():
     tenant = _ci_yaml(".gitlab-ci-tenant.yml")
-    assert "include" not in tenant  # the job is inline, as the other sigs' tenant jobs are
-    jobs = {k: v for k, v in tenant.items() if k not in ("stages", "variables", "default") and not k.startswith(".")}
-    assert list(jobs) == ["allocate-pflex-segment"], "a child with no visible job fails tenant-ci"
+    assert "include" not in tenant  # the jobs are inline, as the other sigs' tenant jobs are
+    jobs = _jobs(tenant)
+    assert list(jobs) == ["release-pflex-segment", "allocate-pflex-segment"], "a child with no visible job fails tenant-ci"
+    # Release first: freed /24s before another cluster of the merge request takes from the array,
+    # and nothing allocated behind a release the job refused.
+    assert tenant["stages"] == ["release-pflex-segment", "allocate-pflex-segment"]
     for name, job in jobs.items():
-        assert job["stage"] in tenant["stages"], name
-        # The job runs in the MR's child pipeline, and NOTHING may drop it there: a child
+        assert job["stage"] == name, name
+        # Every job runs in the MR's child pipeline, and NOTHING may drop it there: a child
         # that comes up empty fails tenant-ci, which blocks the merge request.
         assert job["rules"] == [{"if": _CHILD_RULE}], name
-        assert "only" not in job and "except" not in job, name
-        assert job["script"] == ["python3 scripts/allocate_pflex_segment.py"], name
+        assert "only" not in job and "except" not in job and "when" not in job, name
+        assert job["script"] == [f"python3 scripts/{name.replace('-', '_')}.py"], name
+        assert job["variables"]["GIT_DEPTH"] == "0" and job["tags"] and job["image"] == "$PFLEX_CI_IMAGE", name
 
 
 def test_only_the_tenant_file_and_scripts_are_shipped():
@@ -435,7 +467,10 @@ def test_only_the_tenant_file_and_scripts_are_shipped():
     # folder as its templates: block's files are the tenant file and scripts/ (the ocp sig's
     # shape), nothing day2's ApplicationSets or path checks read (sites/, defaults/, operators/).
     shipped = sorted(str(f.relative_to(_CI_DIR)) for f in _CI_DIR.rglob("*") if f.is_file() and "__pycache__" not in f.parts)
-    assert shipped == [".gitlab-ci-tenant.yml", "scripts/README.md", "scripts/allocate_pflex_segment.py"]
+    assert shipped == [
+        ".gitlab-ci-tenant.yml", "scripts/README.md", "scripts/allocate_pflex_segment.py",
+        "scripts/pflex_ci.py", "scripts/release_pflex_segment.py",
+    ]
 
 
 # --- which files: a real git repo -----------------------------------------------------------

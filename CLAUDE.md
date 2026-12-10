@@ -2127,7 +2127,7 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     (`$CI_PIPELINE_SOURCE =~ /^(pipeline|child_pipeline|parent_pipeline)$/`), and NO
     `rules:changes`: a child whose only job is dropped is EMPTY, which fails `tenant-ci` and blocks
     every merge request — the script decides, and ends green in seconds without a csi.yaml. Its
-    script is `scripts/allocate_pflex_segment.py`, where the ocp sig keeps its tenant scripts
+    script is `scripts/allocate_pflex_segment.py` (its mechanics, since 2026-12-10, in `scripts/pflex_ci.py`, shared with the release job in a stage BEFORE it — release-pflex-segment's bullet), where the ocp sig keeps its tenant scripts
     (a top-level `ci/` would have broken nothing either: no day2 ApplicationSet reads the repo's
     root — they are anchored on `sites/…` and `defaults/…` — the lints scan `sites/`, `defaults/`
     and `operators/`, and the platform's `ci/default.yml` only looks for `ci/path-lint.sh`;
@@ -2259,8 +2259,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   /workflows/segment-lifecycle/release-pflex-segment` with `csi_path` and `branch`, nothing else —
   allocate's body and parser, `_PflexRequest` in the router). Designed and built with the operator
   2026-12-10 (plan `~/.claude/plans/iv-e-done-implementing-allocat-peaceful-quilt-of-*.md`); (operator)
-  marks theirs, the rest is the lead's, to confirm. Block's CI will start it from the merge
-  request's branch, as it starts allocate; that job is NOT built yet (operator: "later"). Phases
+  marks theirs, the rest is the lead's, to confirm. Block's CI starts it from the merge request's
+  branch, as it starts allocate (its release job, 2026-12-10, the bullet "Block's release job"
+  below). Phases
   `checking-csi-removal` → `locating-allocation` → `removing-nncp-folders` →
   `releasing-layer2-segments` → `verifying-release`. The pieces that are decisions:
   - **The WHOLE csi folder must be gone from the branch** (operator: "deleting csi.yaml is not
@@ -2315,9 +2316,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     person. And the release runs BEFORE the merge: a merge request then closed leaves csi on block's
     `main` with the networks gone, and nothing allocates them again (the file is never "added"
     again) — allocate's route by hand. And the guard proves only that the BRANCH holds no csi
-    folder: a branch cut before the folder was ever added passes it too. Block's CI, which will
-    start the release only for a csi folder its merge request DELETES (a diff), is the real
-    protection; a call by hand must name the right branch.
+    folder: a branch cut before the folder was ever added passes it too. Block's CI, which starts
+    the release only for a csi folder its merge request DELETES (a diff), is the real protection;
+    a call by hand must name the right branch.
   - **No new setting, no chart change**: allocate's workers, URLs and tokens. Deploy order: the
     brain, then both limbs (a lagging limb answers "not registered" and the run waits).
   - **THE 2026-12-10 LAB (cluster-qcl8n) ran the branch against the real GitLab and Segments
@@ -2345,6 +2346,45 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     (the release job is not built), Argo CD acting on the deleted folders (no Argo CD there reads a
     sig), the array-deleted 404 and `Layer2ReleaseNotConfirmedError` (unit tests only), an MCE
     folder emptied by the removal, and the deployed charts' workers.
+  - **Block's release job** (2026-12-10, the operator: "add the release job to block's tenant CI";
+    `deploy/block-sig-ci/scripts/release_pflex_segment.py`, tested in
+    `tests/test_block_ci_release_pflex.py`). A SECOND job of the same tenant child pipeline, for
+    every csi.yaml the merge request's branch DELETES (`git diff --diff-filter=D`, the allocate
+    job's three-dot diff otherwise), on the shapes allocate's job serves. The two jobs share their
+    mechanics in `scripts/pflex_ci.py` (which files, both APIs, start, poll, the summary and exit
+    code; each job a `Job` with its own pre-check and result lines), so allocate's script shrank to
+    its own parts with its behaviour unchanged (its 43 tests pass on it). The decisions, the
+    lead's, to confirm:
+    - **Release FIRST, allocate after — two stages, the default `on_success`**: freed /24s before
+      another cluster of the merge request takes from the array, and a failed release job leaves
+      the allocate job UNRUN (the merge request is red either way). Both jobs take the child rule
+      and the runner/image settings from one hidden `.pflex-job` template (`extends`).
+    - **A cluster whose csi folder the merge request MOVES is refused** (deleted at one path, added
+      at another — another MCE's folder — for the SAME cluster name): a release and an allocation
+      of one cluster in one merge request undo each other, and with the skip rules they would flip
+      the cluster on every push (released, then re-attached, its /24s possibly changed). The job
+      fails `REFUSED`, nothing started; the allocate stage does not run. Move it in two merge
+      requests. Run by hand outside git, the job cannot list the added files and does not look.
+    - **Its skip rule**: the cluster on NO PowerFlex array AND its last release COMPLETED.
+      Anything else starts the workflow (fail open): on no array with no release on record still
+      starts it — the redbull sig may hold its folders, and a no-op run is green; still attached
+      starts it whatever the last run; a release RUNNING is adopted. The csi.yaml is NOT read by
+      the job (the workflow cross-checks main's).
+    - 409 adopted, 423 (the cluster's allocation running) a refused start — `pflex_ci.start`, the
+      allocate job's rule.
+    **THE 2026-12-10 GITLAB LAB (cluster-qcl8n)**: the new tenant file and `scripts/` put on
+    `sigs/block` `main` (left there: that `main` mirrors `deploy/block-sig-ci/`), real merge-request
+    pipelines on the cluster's DEPLOYED release (this morning's `main`, release-pflex-segment
+    included), the project runner, fixture `ocp4-prod-cirel-1-site1`. Proven: MR adding its csi.yaml
+    → the release job first, green "nothing to release", then the allocate job allocating it
+    (9 min, the lab Route's slowness); merged; MR deleting the csi folder → the release job
+    released it (four /24s freed, `nncp-pf/` and `nmstate/` removed from redbull `main`), the
+    allocate job green "nothing to allocate"; a second push to that MR → `SKIPPED`, no run; an MR
+    moving `ocp4-prod-cirel-2-site1`'s csi folder to another MCE's → the release job `REFUSED`
+    (red), the allocate job `skipped`, NO run of either workflow. Fixtures, branches and merge
+    requests removed after. NOT proven there: the air-gap's image and runner tag, a merged-results
+    pipeline (unit-tested), a red release keeping a later merge out (the "Pipelines must succeed"
+    setting was tested with allocate's job).
 - **THE FIREWALL FLOW IS GONE. Do not re-add it.** There used to be another dependency here: the
   **next** connectivity service, another team's air-gapped firewall approver. initialize-segment
   discovered same-site peers, submitted open-rules requests (plus MCE↔BMC rules from a

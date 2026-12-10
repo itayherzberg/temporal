@@ -1157,10 +1157,11 @@ warning — is what block's pipeline checks. See the
 [docs page](docs/site/segment-lifecycle/allocate-pflex-segment.html).
 
 **Block's merge requests start it.** `deploy/block-sig-ci/` is the `block` sig's tenant CI
-job (`.gitlab-ci-tenant.yml`, which the platform's pipeline runs as a child for every merge
-request) and its script (`scripts/`), kept and tested here
-(`tests/test_block_ci_allocate_pflex.py`) and copied into that repo. On every merge request
-pipeline it does the following:
+(`.gitlab-ci-tenant.yml`, which the platform's pipeline runs as a child for every merge
+request) and its scripts (`scripts/`), kept and tested here
+(`tests/test_block_ci_allocate_pflex.py`, `tests/test_block_ci_release_pflex.py`) and copied
+into that repo. It has two jobs, release-pflex-segment's first, then this one's. On every
+merge request pipeline the allocate job does the following:
 
 1. It takes the `csi.yaml` files the merge request's branch **adds** compared with `main`.
 2. It skips a cluster the Segments Manager already shows on the array that csi.yaml names,
@@ -1199,8 +1200,14 @@ Git goes before the pool, so the network config leaves git before the /24s can
 go to another cluster. Every step is idempotent: a run with nothing left to do
 completes (`released: false`, `changed: false`). While the cluster's
 allocate-pflex-segment runs, the route answers **423** (and allocate's answers
-423 while a release runs). Block's pipeline does not start it yet. See the
-[docs page](docs/site/segment-lifecycle/release-pflex-segment.html).
+423 while a release runs).
+
+**Block's merge requests start it too**, in the same tenant CI, in a stage BEFORE the
+allocate job (`scripts/release_pflex_segment.py`): for every `csi.yaml` the merge request's
+branch **deletes**, it refuses a cluster the same merge request adds a csi.yaml for elsewhere
+(a moved folder), skips a cluster on no array whose last release completed, starts the rest
+and waits for them, and fails when any run fails. A failed release job leaves the allocate job
+unrun. See the [docs page](docs/site/segment-lifecycle/release-pflex-segment.html).
 
 ## API
 

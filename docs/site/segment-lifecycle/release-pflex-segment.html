@@ -189,8 +189,8 @@
       <div class="eyebrow">HTTP surface</div>
       <h2>How you start it and how you watch it</h2>
       <p class="lede">Served by <code>workflows-orchestrator-api</code> (Swagger at <code>/docs</code>). Starting is
-      async: a 202 says a run began, not that it worked. Block's pipeline is to start it for every csi folder a
-      merge request deletes (not built yet: until then, call it by hand).</p>
+      async: a 202 says a run began, not that it worked. The caller is normally block's own pipeline
+      (<a href="#block-ci">below</a>), which polls the run and reads its result.</p>
     </div>
 
     <div class="api">
@@ -340,13 +340,55 @@
       </div>
     </div>
     <p class="note" style="margin-top:10px">The csi check proves only that the <b>branch</b> holds no csi folder:
-    a branch cut before the folder was ever added passes it too. Block's pipeline will start a release only for a
+    a branch cut before the folder was ever added passes it too. Block's pipeline starts a release only for a
     csi folder its merge request deletes; a call by hand must name the right branch.</p>
     <p class="note" style="margin-top:10px">No new setting: the same workers, URLs and tokens as allocate-pflex-segment.
     The day2 token must be able to read <code>block</code> and push <code>redbull</code>'s default branch.</p>
   </section>
 
+  <!-- ======================= BLOCK'S CI ======================= -->
+  <section id="block-ci">
+    <div class="sec-head">
+      <div class="eyebrow">Who starts it</div>
+      <h2>Block's merge requests start it for every csi.yaml they delete</h2>
+      <p class="lede">Block's tenant CI (<code>.gitlab-ci-tenant.yml</code>, run as a child of every merge request's
+      pipeline) has two jobs, in two stages: <code>release-pflex-segment</code> first, then
+      <a href="/segment-lifecycle/allocate-pflex-segment.html#block-ci">allocate-pflex-segment</a>. Release first, so
+      a cluster's /24s are free before another cluster of the same merge request takes from that array; a failed
+      release job leaves the allocate job unrun. Both are kept, and tested, in this repo
+      (<code>deploy/block-sig-ci/</code>) and copied into the block repo as they are.</p>
+    </div>
+
+    <div class="grid-2">
+      <div class="panel ok">
+        <h3>What the release job does</h3>
+        <p>It lists the <code>csi.yaml</code> files the merge request's branch <b>deletes</b> compared with its target,
+        <code>main</code>. A merge request that deletes none ends green in seconds. Then, for each file:</p>
+        <ul>
+          <li><b>Refuse a moved folder.</b> A cluster the same merge request also adds a csi.yaml for (moved to
+          another MCE's folder, say) is refused: a release and an allocation of one cluster in one merge request
+          would undo each other on every push. Move it in two merge requests.</li>
+          <li><b>Check first.</b> If the Segments Manager shows <code>ocp4-&lt;cluster&gt;</code> on no array and
+          the cluster's last release completed, nothing is started (<code>SKIPPED</code>).</li>
+          <li><b>Start, then wait.</b> Every remaining file is started at once, with <code>branch</code> = the merge
+          request's source branch, and all are waited for together, up to 30 minutes. A 409 is waited for; a 423
+          (the cluster's allocation is running) is a refused start. The job fails if any run fails, is refused, or is
+          still running at the deadline.</li>
+        </ul>
+      </div>
+      <div class="panel warn">
+        <h3>Delete the whole folder, and merge</h3>
+        <p>The workflow refuses while anything of the csi folder is left on the branch, so delete the folder, not
+        only <code>csi.yaml</code>. The release runs before the merge: a merge request closed instead of merged
+        leaves <code>csi.yaml</code> on <code>main</code> with the networks released, and nothing allocates them
+        again — start allocate-pflex-segment by hand then. Once a deletion is merged it is never "deleted" again,
+        so do not merge a merge request whose pipeline is red.</p>
+      </div>
+    </div>
+  </section>
+
   <footer>
+    <span>deploy/block-sig-ci/scripts/release_pflex_segment.py</span>
     <span>workflow_domains/segment_lifecycle/release_pflex_segment.py</span>
     <span>activities/segment_lifecycle/layer2_api.py</span>
     <span>activities/cluster_lifecycle/csi_folder.py</span>

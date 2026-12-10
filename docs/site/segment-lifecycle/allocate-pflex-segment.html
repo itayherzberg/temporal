@@ -467,7 +467,9 @@ segments:
       <h2>Block's merge requests start it for every csi.yaml they add</h2>
       <p class="lede">A sig repo's pipeline is the platform's: it runs for merge requests only, and its last job,
       <code>tenant-ci</code>, runs the tenant's <code>.gitlab-ci-tenant.yml</code> as a child pipeline once the
-      platform's lints passed. Block's tenant file holds one job, <code>allocate-pflex-segment</code>, running
+      platform's lints passed. Block's tenant file holds two jobs:
+      <a href="/segment-lifecycle/release-pflex-segment.html#block-ci">release-pflex-segment</a>'s first, for every
+      csi.yaml a merge request deletes, then <code>allocate-pflex-segment</code>, running
       <code>scripts/allocate_pflex_segment.py</code>. Both are kept, and tested, in this repo
       (<code>deploy/block-sig-ci/</code>) and copied into the block repo as they are.</p>
     </div>

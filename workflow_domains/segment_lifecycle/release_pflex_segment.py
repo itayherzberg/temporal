@@ -7,8 +7,9 @@ attaches a cluster to the storage array its csi folder names and writes its
 the `redbull` sig. When block takes the cluster's csi operator away — a
 feature branch that deletes the cluster's WHOLE `csi/` folder, then a merge
 request to main — this run removes those folders and detaches the cluster.
-Block's pipeline will start it from that branch with the request allocate
-takes, `{csi_path, branch}`, and read the result.
+Block's pipeline starts it from that branch with the request allocate takes,
+`{csi_path, branch}`, and reads the result (deploy/block-sig-ci/, its
+release job).
 
 The csi path is parsed ONCE at the API edge (shared/day2_paths.py), into the
 same parts allocate carries. The Segments Manager knows the cluster as `ocp4-`
