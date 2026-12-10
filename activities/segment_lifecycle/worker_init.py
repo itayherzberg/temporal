@@ -30,6 +30,7 @@ from activities.segment_lifecycle.activities import (
     get_layer2_array,
     get_segment,
     get_valid_sites,
+    release_layer2_segments,
     release_segment,
 )
 from shared.consts import SEGMENT_LIFECYCLE_ACTIVITY_QUEUE
@@ -68,6 +69,9 @@ async def main() -> None:
             get_layer2_array,
             allocate_layer2_segments,
             find_layer2_allocation,
+            # release-pflex-segment (it also calls find_layer2_allocation above,
+            # before and after)
+            release_layer2_segments,
         ],
         # In-flight activities get this long to finish after shutdown starts
         # before being cancelled — keep it below the pod's

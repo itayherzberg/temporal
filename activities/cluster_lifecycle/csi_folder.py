@@ -1,4 +1,9 @@
-"""The block sig's csi folder, for allocate-pflex-segment: which storage array a cluster uses.
+"""The block sig's csi folder, for allocate- and release-pflex-segment: which storage array a cluster uses.
+
+release-pflex-segment (inspect_removal, at the end) reads the other way round:
+the csi folder must be GONE from the caller's branch, and csi.yaml on the sig's
+DEFAULT branch — where it stays until the merge — says which array allocate
+attached the cluster to.
 
 The `block` tenant deploys its `csi` operator to a cluster by adding
 `<cluster folder>/csi/csi.yaml` to its day2 sig (`redbull/gitops-day2-prod/sigs/block`).
@@ -25,13 +30,20 @@ runs on a feature branch and names it. Three things follow:
 
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 
 from activities import day1_repo, git_repo
 from activities.cluster_lifecycle import sig_tree
 from shared import day2_paths
-from shared.exceptions import CsiFileNotFoundError, CsiStorageNameError, Day2PathInvalidError
-from shared.models.segment_lifecycle import CsiFolder, CsiFolderRequest
+from shared.exceptions import (
+    CsiFileNotFoundError,
+    CsiFolderStillPresentError,
+    CsiStorageNameError,
+    Day2PathInvalidError,
+)
+from shared.models.segment_lifecycle import CsiFolder, CsiFolderRequest, CsiRemoval, CsiRemovalRequest
 
 EXTRA_VALUES_KEY = "extraValuesFile"
 # `values-<storage-name>.yaml`, the storage name as the Segments Manager accepts
@@ -110,4 +122,95 @@ async def read(*, repo_url: str, token: str, request: CsiFolderRequest) -> CsiFo
     return CsiFolder(
         path=path, branch=request.branch, revision=revision,
         extra_values_file=extra_values_file, storage_name=storage_name,
+    )
+
+
+# --- release-pflex-segment ------------------------------------------------------------------
+
+# How many of the files left in a csi folder an error names.
+_LEFT_SHOWN = 20
+
+
+def _left_in(root: Path, folder: str) -> list[str]:
+    """Every path under `folder` (relative to the clone), sorted; the folder itself when it is a file.
+    The caller has refused a link on the way; links inside are listed, never followed."""
+    top = root / folder
+    if not top.is_dir():
+        return [folder]
+    left = []
+    for directory, subdirectories, files in os.walk(top, followlinks=False):
+        relative = Path(directory).relative_to(root).as_posix()
+        left += [f"{relative}/{name}" for name in files]
+        left += [f"{relative}/{name}" for name in subdirectories if (Path(directory) / name).is_symlink()]
+    return sorted(left) or [folder]
+
+
+def _shown_left(left: list[str]) -> str:
+    shown = ", ".join(left[:_LEFT_SHOWN])
+    return shown if len(left) <= _LEFT_SHOWN else f"{shown} and {len(left) - _LEFT_SHOWN} more"
+
+
+def _default_branch_storage_name(root: Path, path: str, where: str) -> tuple[str, str] | None:
+    """(extraValuesFile, storage name) of csi.yaml on the default branch, None when there is none.
+
+    The cross-check must not be skipped by content a person can push: a csi.yaml
+    there that cannot be read is CsiStorageNameError, never "no csi.yaml"."""
+    link = sig_tree.link_in(root, path)
+    if link is not None:
+        raise CsiStorageNameError(f"{where}: `{link}` is a symbolic link — csi.yaml must be a regular file")
+    file = root / path
+    if not file.exists():
+        return None
+    if not file.is_file():
+        raise CsiStorageNameError(f"{where} is not a regular file, so it names no storage array")
+    size = file.stat().st_size
+    if size > sig_tree.MAX_FILE_BYTES:
+        raise CsiStorageNameError(f"{where} is {size} bytes — a deploy config is read up to {sig_tree.MAX_FILE_BYTES}")
+    try:
+        text = file.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise CsiStorageNameError(f"{where} is not UTF-8 text, so it names no storage array") from None
+    return parse(text, where)
+
+
+async def inspect_removal(*, repo_url: str, token: str, request: CsiRemovalRequest) -> CsiRemoval:
+    """For release-pflex-segment: the cluster's csi folder is gone from the request's branch,
+    and the storage array csi.yaml on the block sig's DEFAULT branch still names (None: no csi.yaml there).
+
+    Raises CsiFolderStillPresentError while anything of the folder is on the branch —
+    csi.yaml alone deleted is not enough (the operator, 2026-12-10)."""
+    parts = sig_tree.location(request)
+    problem = day2_paths.branch_problem(request.branch)
+    if problem is not None:
+        raise Day2PathInvalidError(f"branch {request.branch[:200]!r} of the block sig: {problem}")
+    repo = f"{day2_paths.BLOCK_SIG} sig"
+    folder = day2_paths.csi_folder_path(**parts)
+    csi_file = day2_paths.csi_file_path(**parts)
+    async with git_repo.read_once(
+        repo_url=repo_url, token=token, repo=repo, prefix="csi-removal-", branch=request.branch,
+        missing_message=f"the {day2_paths.BLOCK_SIG} sig has no branch {request.branch!r} (the request's `branch`)",
+    ) as sig:
+        revision = sig.revision
+        link = sig_tree.link_in(sig.path, folder)
+        if link is not None or (sig.path / folder).exists():
+            # A link on the way is never followed: it is named, and it counts as "still there".
+            left = [f"{link} (a symbolic link)"] if link is not None else _left_in(sig.path, folder)
+            raise CsiFolderStillPresentError(
+                f"branch {request.branch} of the {repo} still has {folder}: {_shown_left(left)}. "
+                "release-pflex-segment releases a cluster only once its WHOLE csi folder is deleted on that "
+                "branch — delete the folder there, push, then run again. Nothing was deleted or released"
+            )
+    default_branch = await git_repo.default_branch(repo_url=repo_url, token=token, repo=repo)
+    async with git_repo.snapshot(
+        repo_url=repo_url, token=token, repo=repo, branch=default_branch,
+        missing_message=f"the {repo}'s default branch {default_branch!r} vanished between ls-remote and the read",
+    ) as main:
+        named = _default_branch_storage_name(
+            main.path, csi_file, f"{csi_file} on the {repo}'s default branch {default_branch}",
+        )
+        default_revision = main.revision
+    return CsiRemoval(
+        path=folder, branch=request.branch, revision=revision,
+        default_branch=default_branch, default_revision=default_revision, csi_file=csi_file,
+        extra_values_file=named[0] if named else None, storage_name=named[1] if named else None,
     )

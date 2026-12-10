@@ -24,15 +24,17 @@ from shared.exceptions import (
     Layer2ArrayFullError,
     Layer2ArrayNotFoundError,
     Layer2ClusterOnAnotherArrayError,
+    Layer2ReleaseRejectedError,
     SegmentsManagerAuthError,
     SegmentsManagerError,
 )
-from shared.models.segment_lifecycle import Layer2AllocationRequest, Layer2Segment
+from shared.models.segment_lifecycle import Layer2AllocationRequest, Layer2ReleaseRequest, Layer2Segment
 
 BASE = "https://segments.example.internal"
 TOKEN = "sm-token-not-real"
 ARRAYS = f"{BASE}/api/layer2-segments"
 ALLOCATE = f"{BASE}/api/layer2-segments/allocate"
+RELEASE = f"{BASE}/api/layer2-segments/release"
 CLUSTER = "prod-herzi-site1"
 STORAGE = "pflex-site1-a"
 REQUEST = Layer2AllocationRequest(cluster=CLUSTER, site="site1", vendor="PowerFlex", storage_name=STORAGE)
@@ -326,5 +328,71 @@ class TestTheActivities:
         assert [a.storage_name for a in lookup.allocations] == [STORAGE]
         assert arrays.call_count == 2
         assert allocate.calls.last.request.headers["authorization"] == (
+            f"Bearer {activities._settings.segments_manager_api_token}"
+        )
+
+
+@pytest.mark.usefixtures("mocked")
+class TestTheRelease:
+    """release-pflex-segment's call. Any 200 is success and its text is never read:
+    "released" and "was not attached" are the workflow's to tell, from the arrays."""
+
+    RELEASE_REQUEST = Layer2ReleaseRequest(cluster=f"ocp4-{CLUSTER}", storage_name=STORAGE)
+
+    @pytest.mark.parametrize(
+        "message", [f"Cluster ocp4-{CLUSTER} released from '{STORAGE}'", f"Cluster ocp4-{CLUSTER} is not attached to '{STORAGE}'"],
+    )
+    async def test_it_posts_the_array_and_the_cluster_with_the_bearer_token_and_any_200_is_success(self, message):
+        route = respx.post(RELEASE).mock(return_value=httpx.Response(200, json={"message": message}))
+        assert await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST) is None
+        request = route.calls.last.request
+        assert json.loads(request.content) == {"storage_name": STORAGE, "cluster_name": f"ocp4-{CLUSTER}"}
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+
+    @pytest.mark.parametrize("status", [400, 422])
+    async def test_a_refused_request_is_permanent_with_the_managers_words(self, status):
+        respx.post(RELEASE).mock(return_value=httpx.Response(status, json={"detail": "Extra inputs are not permitted"}))
+        with pytest.raises(Layer2ReleaseRejectedError, match="Extra inputs are not permitted"):
+            await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST)
+
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_a_refused_token_is_permanent_and_the_token_is_not_quoted(self, status):
+        respx.post(RELEASE).mock(return_value=httpx.Response(status, json={"detail": f"bad token {TOKEN}"}))
+        with pytest.raises(SegmentsManagerAuthError) as excinfo:
+            await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST)
+        assert TOKEN not in str(excinfo.value)
+
+    async def test_a_404_with_the_array_not_listed_is_permanent_and_says_a_re_run_completes(self):
+        respx.post(RELEASE).mock(return_value=httpx.Response(404, json={"detail": "Storage array not found"}))
+        listed = respx.get(ARRAYS).mock(return_value=httpx.Response(200, json=[]))
+        with pytest.raises(Layer2ArrayNotFoundError, match="Run again"):
+            await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST)
+        assert listed.calls.last.request.url.params["storage_name"] == STORAGE
+
+    async def test_a_404_though_the_array_is_listed_is_retried(self):
+        respx.post(RELEASE).mock(return_value=httpx.Response(404, json={"detail": "Storage array not found"}))
+        respx.get(ARRAYS).mock(return_value=httpx.Response(200, json=[_array()]))
+        with pytest.raises(SegmentsManagerError, match="asking again"):
+            await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST)
+
+    @pytest.mark.parametrize("answer", [httpx.Response(500, text="boom"), httpx.Response(503, text="db down"),
+                                        httpx.Response(409, text="?"), httpx.ConnectError("refused")])
+    async def test_everything_else_is_the_retryable_error(self, answer):
+        if isinstance(answer, Exception):
+            respx.post(RELEASE).mock(side_effect=answer)
+        else:
+            respx.post(RELEASE).mock(return_value=answer)
+        with pytest.raises(SegmentsManagerError):
+            await layer2_api.release(BASE, TOKEN, self.RELEASE_REQUEST)
+
+    async def test_the_activity_calls_the_configured_segments_manager(self):
+        from activities.segment_lifecycle import activities
+
+        base = activities._settings.segments_manager_url.rstrip("/")
+        route = respx.post(f"{base}/api/layer2-segments/release").mock(
+            return_value=httpx.Response(200, json={"message": "released"})
+        )
+        assert await ActivityEnvironment().run(activities.release_layer2_segments, self.RELEASE_REQUEST) is None
+        assert route.calls.last.request.headers["authorization"] == (
             f"Bearer {activities._settings.segments_manager_api_token}"
         )

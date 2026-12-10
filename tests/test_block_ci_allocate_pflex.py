@@ -316,6 +316,19 @@ def test_a_refused_start_fails_the_job(fake, block_repo, capsys):
     assert "REFUSED" in capsys.readouterr().out
 
 
+def test_a_423_while_the_clusters_release_runs_is_refused_never_adopted(fake, block_repo, capsys):
+    """The allocate route answers 423 (not 409) while release-pflex-segment runs for the
+    cluster: a 409 would be adopted as this job's own run, and an old run's outcome reported."""
+    files = [block_repo(HOSTED)]
+    fake.on_start[HOSTED] = (423, [])
+    target = ci.select(files)[0]
+    fake.runs[target.workflow_id] = [{"status": "COMPLETED", "result": {}}]  # an OLD allocate run
+    assert ci.main(files, _env(fake)) == 1
+    assert "REFUSED" in capsys.readouterr().out
+    assert fake.run_reads.get(target.workflow_id, 0) == 0  # its id was never adopted and polled
+    assert len(fake.starts) == 1  # and not retried within the job
+
+
 def test_the_deadline_fails_the_job_and_names_the_run(fake, block_repo, capsys):
     files = [block_repo(HOSTED)]
     fake.on_start[HOSTED] = (202, [{"status": "RUNNING", "progress": {"phase": "allocating-layer2-segments"}}])

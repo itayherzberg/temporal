@@ -253,6 +253,16 @@ def allocate_pflex_segment_workflow_id(cluster: str) -> str:
     return f"allocate-pflex-segment-{cluster}"
 
 
+def release_pflex_segment_workflow_id(cluster: str) -> str:
+    """`release-pflex-segment-<cluster>`: one run per cluster, allocate's mirror.
+
+    The same `cluster` as allocate_pflex_segment_workflow_id (the day2 folder
+    name without `ocp4-`). The two ids differ on purpose, so the routes can
+    see the sibling: each refuses while the other runs for the cluster.
+    """
+    return f"release-pflex-segment-{cluster}"
+
+
 def upgrade_cluster_workflow_id(cluster: str) -> str:
     """`upgrade-cluster-<cluster>`: one upgrade per HostedCluster at a time.
 

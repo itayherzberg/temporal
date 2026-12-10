@@ -65,6 +65,10 @@ from shared.models.cluster_lifecycle import (
 from shared.models.segment_lifecycle import (
     CsiFolder,
     CsiFolderRequest,
+    CsiRemoval,
+    CsiRemovalRequest,
+    NncpRemoval,
+    NncpRemovalRequest,
     NncpTarget,
     NncpTargetRequest,
     NncpValuesPublication,
@@ -246,3 +250,34 @@ async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublicati
         f", with {publication.nmstate_path}" if publication.nmstate_path else "",
     )
     return publication
+
+
+# --- shared with the segment-lifecycle domain: release-pflex-segment ----------------------
+
+
+@activity.defn
+async def inspect_csi_removal(request: CsiRemovalRequest) -> CsiRemoval:
+    removal = await csi_folder.inspect_removal(
+        repo_url=_settings.day2_sig_repo_url(BLOCK_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig: %s is gone from branch %s at %s; the default branch %s at %s %s",
+        BLOCK_SIG, removal.path, removal.branch, removal.revision[:12], removal.default_branch,
+        removal.default_revision[:12],
+        f"names storage array {removal.storage_name}" if removal.storage_name else f"has no {removal.csi_file}",
+    )
+    return removal
+
+
+@activity.defn
+async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
+    removal = await nncp_values.remove(
+        repo_url=_settings.day2_sig_repo_url(REDBULL_SIG), token=_settings.day2_token, request=request,
+    )
+    activity.logger.info(
+        "%s sig, %s: %s",
+        REDBULL_SIG, removal.branch,
+        f"pushed {removal.commit_sha}, removing {len(removal.removed)} file(s)" if removal.changed
+        else f"nothing to remove in {', '.join(removal.folders)}",
+    )
+    return removal

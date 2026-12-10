@@ -61,6 +61,7 @@ from shared.models.segment_lifecycle import (
     Layer2AllocationLookupRequest,
     Layer2AllocationRequest,
     Layer2Array,
+    Layer2ReleaseRequest,
     SegmentAllocation,
     SegmentAllocationRequest,
     SegmentEntry,
@@ -544,3 +545,13 @@ async def find_layer2_allocation(request: Layer2AllocationLookupRequest) -> Laye
         ", ".join(allocation.storage_name for allocation in lookup.allocations) or "none",
     )
     return lookup
+
+
+# --- release-pflex-segment --------------------------------------------------
+
+
+@activity.defn
+async def release_layer2_segments(request: Layer2ReleaseRequest) -> None:
+    """Detach the cluster from the array. Idempotent server-side; the workflow verifies by reading back."""
+    await layer2_api.release(_settings.segments_manager_url, _settings.segments_manager_api_token, request)
+    activity.logger.info("Asked to release cluster %s from storage array %s", request.cluster, request.storage_name)

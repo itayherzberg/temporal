@@ -593,6 +593,9 @@ class TestAllocatePflexSegmentClassification:
     # from a new clone); and the redbull sig's default branch missing (a repo to
     # fix, not a run to fail — permanent only for the csi read's caller-named branch).
     RETRIED = {"SegmentsManagerError", "ValuesRepoGitError", "ValuesBranchNotFoundError"}
+    # Built in the same modules by release-pflex-segment's functions only (inspect_removal,
+    # release), which allocate never calls: TestReleasePflexSegmentClassification classifies them.
+    RELEASE_ONLY = {"CsiFolderStillPresentError", "Layer2ReleaseRejectedError"}
 
     def _raised(self) -> set[str]:
         root = pathlib.Path(__file__).resolve().parent.parent / "activities"
@@ -610,7 +613,7 @@ class TestAllocatePflexSegmentClassification:
         return {
             name for name in names
             if isinstance(getattr(exceptions, name, None), type) and issubclass(getattr(exceptions, name), Exception)
-        }
+        } - self.RELEASE_ONLY
 
     def test_every_error_its_modules_raise_is_permanent_or_retried_on_purpose(self):
         from workflow_domains.segment_lifecycle.allocate_pflex_segment import _PERMANENT_ACTIVITY_ERRORS
@@ -676,5 +679,100 @@ class TestAllocatePflexSegmentClassification:
         used = {keyword.value.value.id for keyword in raises}
         assert used == {
             "ClusterSegmentNotFoundError", "ClusterSegmentUnusableError", "Layer2ArrayMismatchError", "AllocationNotConfirmed",
+        }
+        assert used <= _workflow_raised_errors(), sorted(used - _workflow_raised_errors())
+
+
+class TestReleasePflexSegmentClassification:
+    """The same invariants for release-pflex-segment (workflow_domains/segment_lifecycle/
+    release_pflex_segment.py): two limbs, two policies, a missing branch permanent only at
+    the block read, where the caller named it."""
+
+    _WORKFLOW = pathlib.Path(__file__).resolve().parent.parent / "workflow_domains/segment_lifecycle/release_pflex_segment.py"
+    RETRIED = {"SegmentsManagerError", "ValuesRepoGitError", "ValuesBranchNotFoundError"}
+
+    def _raised(self) -> set[str]:
+        """Every shared error the functions it calls BUILD: the release's half of the modules."""
+        root = pathlib.Path(__file__).resolve().parent.parent / "activities"
+        wanted = {
+            root / "cluster_lifecycle" / "csi_folder.py": {"inspect_removal", "_default_branch_storage_name", "parse"},
+            root / "cluster_lifecycle" / "nncp_values.py": {"remove"},
+            root / "cluster_lifecycle" / "sig_tree.py": {"location"},
+            root / "segment_lifecycle" / "layer2_api.py": {"release", "_list_arrays", "_unexpected"},
+        }
+        names = set()
+        for module, functions in wanted.items():
+            for function in ast.parse(module.read_text()).body:
+                if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and function.name in functions:
+                    for node in ast.walk(function):
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                            names.add(node.func.id)
+        for node in ast.walk(ast.parse((root / "git_repo.py").read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                names.add(node.func.id)
+        return {
+            name for name in names
+            if isinstance(getattr(exceptions, name, None), type) and issubclass(getattr(exceptions, name), Exception)
+        }
+
+    def test_every_error_its_calls_raise_is_permanent_or_retried_on_purpose(self):
+        from workflow_domains.segment_lifecycle.release_pflex_segment import _PERMANENT_ACTIVITY_ERRORS
+
+        permanent = {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS}
+        raised = self._raised()
+        assert {"CsiFolderStillPresentError", "Layer2ReleaseRejectedError", "NncpValuesConflictError"} <= raised, sorted(raised)
+        assert raised <= permanent | self.RETRIED, sorted(raised - permanent - self.RETRIED)
+        assert not self.RETRIED & permanent
+
+    def test_its_permanent_errors_are_exactly_these(self):
+        from workflow_domains.segment_lifecycle.release_pflex_segment import _PERMANENT_ACTIVITY_ERRORS
+
+        assert {error.__name__ for error in _PERMANENT_ACTIVITY_ERRORS} == {
+            "SegmentsManagerAuthError", "Layer2ArrayNotFoundError", "Layer2ReleaseRejectedError",
+            "Day2PathInvalidError", "CsiFolderStillPresentError", "CsiStorageNameError", "NncpValuesConflictError",
+        }
+
+    def test_a_missing_branch_is_permanent_for_the_block_read_and_only_there(self):
+        from workflow_domains.segment_lifecycle import release_pflex_segment as module
+
+        everywhere = set(module._RETRY_POLICY.non_retryable_error_types or [])
+        csi_read = set(module._CSI_READ_RETRY_POLICY.non_retryable_error_types or [])
+        assert csi_read - everywhere == {"ValuesBranchNotFoundError"}
+        assert everywhere <= csi_read
+        for policy in (module._RETRY_POLICY, module._CSI_READ_RETRY_POLICY):
+            assert policy.maximum_attempts == 0, "retries are unbounded"
+            for name in policy.non_retryable_error_types or []:
+                assert isinstance(getattr(exceptions, name, None), type), name
+            assert not _workflow_raised_errors() & set(policy.non_retryable_error_types or [])
+
+    def test_only_the_block_read_runs_under_the_branch_policy(self):
+        tree = ast.parse(self._WORKFLOW.read_text())
+        policies = {}
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "execute_activity"):
+                continue
+            policy = next(keyword.value.id for keyword in node.keywords if keyword.arg == "retry_policy")
+            policies.setdefault(policy, set()).add(node.args[0].id)
+        assert policies == {
+            "_CSI_READ_RETRY_POLICY": {"inspect_csi_removal"},
+            "_RETRY_POLICY": {"find_layer2_allocation", "remove_nncp_folders", "release_layer2_segments"},
+        }
+
+    def test_both_lists_are_derived_from_classes_and_every_type_is_a_workflow_raised_class(self):
+        tree = ast.parse(self._WORKFLOW.read_text())
+        listed = [
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.keyword) and node.arg == "non_retryable_error_types"
+        ]
+        assert len(listed) == 2 and not any(isinstance(value, ast.List) for value in listed)
+        raises = [
+            keyword for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ApplicationError"
+            for keyword in node.keywords if keyword.arg == "type"
+        ]
+        assert raises and not [keyword for keyword in raises if isinstance(keyword.value, ast.Constant)]
+        used = {keyword.value.value.id for keyword in raises}
+        assert used == {
+            "Layer2AllocationAmbiguousError", "CsiStorageNameMismatchError", "Layer2ReleaseNotConfirmedError",
         }
         assert used <= _workflow_raised_errors(), sorted(used - _workflow_raised_errors())

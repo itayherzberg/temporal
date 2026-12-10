@@ -22,6 +22,7 @@ docs/
       allocate-segment.html
       release-segment.html
       allocate-pflex-segment.html
+      release-pflex-segment.html
     server-lifecycle/
       add-server-to-mce.html
       publish-infraenv-to-pxe-server.html

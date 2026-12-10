@@ -1815,8 +1815,8 @@ class Layer2ClusterOnAnotherArrayError(OrchestratorError):
     """The cluster is already attached to ANOTHER array of the vendor: the
     allocation answered 409 and the list of the cluster's arrays then named a
     different one. The Segments Manager allows a cluster one array per vendor.
-    Deterministic — non-retryable: it is released there by hand first, or
-    csi.yaml names the wrong array. A 409 with no other array holding the
+    Deterministic — non-retryable: it is released there first
+    (release-pflex-segment), or csi.yaml names the wrong array. A 409 with no other array holding the
     cluster (a concurrent allocation) is the retryable SegmentsManagerError."""
 
 
@@ -1893,3 +1893,43 @@ class Layer2ArrayMismatchError(OrchestratorError):
     """WORKFLOW-RAISED. The storage array csi.yaml points at is not a PowerFlex
     array, is not at the csi path's site, or does not have the four networks a
     PowerFlex array has. Raised before anything is allocated."""
+
+
+# --- segment-lifecycle: release-pflex-segment -------------------------------
+# allocate-pflex-segment's undo: the block branch must have deleted the csi
+# folder, the redbull sig loses nncp-pf (and a hosted cluster's nmstate), and
+# the cluster is detached from its PowerFlex array.
+
+
+class CsiFolderStillPresentError(OrchestratorError):
+    """The block sig branch the request named still has the cluster's `csi/`
+    folder — csi.yaml, any other file in it, or a symbolic link at its path.
+    release-pflex-segment releases a cluster only once its WHOLE csi folder is
+    deleted on that branch. Raised before anything is deleted or released.
+    Deterministic — non-retryable: delete the folder on the branch, push, run
+    again."""
+
+
+class Layer2ReleaseRejectedError(OrchestratorError):
+    """The Segments Manager refused the layer 2 release as invalid (400 or
+    422). Deterministic — non-retryable; its own message is carried, bounded."""
+
+
+class CsiStorageNameMismatchError(OrchestratorError):
+    """WORKFLOW-RAISED. csi.yaml on the block sig's default branch names one
+    storage array, and the Segments Manager has the cluster on another — or on
+    an array at another site than the csi path's. allocate-pflex-segment
+    attached the cluster to the array that file names, so the two must agree.
+    Raised before anything is deleted or released."""
+
+
+class Layer2AllocationAmbiguousError(OrchestratorError):
+    """WORKFLOW-RAISED. The Segments Manager lists the cluster on more than one
+    PowerFlex array, which it does not allow: a person decides which is right.
+    Raised before anything is deleted or released."""
+
+
+class Layer2ReleaseNotConfirmedError(OrchestratorError):
+    """WORKFLOW-RAISED. After the release, the Segments Manager still lists the
+    cluster on a PowerFlex array. The redbull sig's folders are already
+    deleted; a re-run releases again."""

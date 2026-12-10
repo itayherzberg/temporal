@@ -14,17 +14,22 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from temporalio.client import WorkflowExecutionStatus
 from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from shared.consts import (
     ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     ALLOCATE_SEGMENT_WORKFLOW_QUEUE,
     INITIALIZE_SEGMENT_WORKFLOW_QUEUE,
+    RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     RELEASE_SEGMENT_WORKFLOW_QUEUE,
 )
 from shared.models.segment_lifecycle import (
     AllocatePflexSegmentInput,
     AllocatePflexSegmentRunArgs,
+    ReleasePflexSegmentInput,
+    ReleasePflexSegmentRunArgs,
     AllocateSegmentRunArgs,
     ReleaseSegmentRunArgs,
     SegmentType,
@@ -49,19 +54,41 @@ class _FakeHandle:
 
 
 class _FakeClient:
-    """Records start_workflow calls; raises for ids in `already_started`."""
+    """Records start_workflow calls; raises for ids in `already_started`.
+
+    `running`: ids a describe() reports RUNNING (any other id was never started:
+    NOT_FOUND), for the routes that look at a sibling run before starting."""
 
     def __init__(
         self,
         already_started: set[str] = frozenset(),
         fail: bool = False,
         expected_queue: str = INITIALIZE_SEGMENT_WORKFLOW_QUEUE,
+        running: set[str] = frozenset(),
+        closed: set[str] = frozenset(),
     ) -> None:
         self.started: list[str] = []
         self.args: list = []
         self._already_started = set(already_started)
         self._fail = fail
         self._expected_queue = expected_queue
+        self._running = set(running)
+        self._closed = set(closed)
+
+    def get_workflow_handle(self, workflow_id: str):
+        client = self
+
+        class _Handle:
+            async def describe(self):
+                if workflow_id in client._running:
+                    status = WorkflowExecutionStatus.RUNNING
+                elif workflow_id in client._closed:
+                    status = WorkflowExecutionStatus.COMPLETED
+                else:
+                    raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+                return type("Description", (), {"status": status})()
+
+        return _Handle()
 
     async def start_workflow(self, _run, args, *, id: str, task_queue: str):
         assert task_queue == self._expected_queue
@@ -144,6 +171,7 @@ def test_routes_are_scoped_to_the_workflow_not_the_domain():
         "/workflows/segment-lifecycle/allocate-segment",
         "/workflows/segment-lifecycle/release-segment",
         "/workflows/segment-lifecycle/allocate-pflex-segment",
+        "/workflows/segment-lifecycle/release-pflex-segment",
     }
 
 
@@ -479,5 +507,95 @@ def test_pflex_takes_the_path_and_the_branch_and_nothing_else(make_client, body)
     the sigs, the operators and the vendor are constants."""
     fake = _pflex_client()
     response = make_client(fake).post(_PFLEX, json=body)
+    assert response.status_code == 422
+    assert fake.started == []
+
+
+def test_pflex_is_refused_with_a_423_while_the_clusters_release_runs(make_client):
+    """Not a 409: block's pipeline adopts a 409 as its own run going and would report an old one."""
+    fake = _FakeClient(expected_queue=ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE, running={"release-pflex-segment-prod-herzi-site1"})
+    response = make_client(fake).post(_PFLEX, json=_PFLEX_BODY)
+    assert response.status_code == 423
+    assert "release-pflex-segment-prod-herzi-site1 is running" in response.json()["detail"]
+    assert fake.started == []
+
+
+def test_pflex_starts_once_the_clusters_release_has_closed(make_client):
+    fake = _FakeClient(expected_queue=ALLOCATE_PFLEX_SEGMENT_WORKFLOW_QUEUE, closed={"release-pflex-segment-prod-herzi-site1"})
+    assert make_client(fake).post(_PFLEX, json=_PFLEX_BODY).status_code == 202
+
+
+# --- release-pflex-segment ---
+
+_RELEASE_PFLEX = "/workflows/segment-lifecycle/release-pflex-segment"
+_RELEASE_PFLEX_BODY = {"csi_path": _HOSTED_CSI, "branch": "remove-csi-herzi"}
+
+
+def _release_pflex_client(**kwargs) -> _FakeClient:
+    return _FakeClient(expected_queue=RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE, **kwargs)
+
+
+def test_release_pflex_starts_on_the_clusters_id_and_carries_the_paths_parts(make_client):
+    fake = _release_pflex_client()
+    response = make_client(fake).post(_RELEASE_PFLEX, json=_RELEASE_PFLEX_BODY)
+
+    assert response.status_code == 202
+    assert response.json() == {"workflow_id": "release-pflex-segment-prod-herzi-site1", "run_id": "run-1"}
+    (run_args,) = fake.args
+    assert isinstance(run_args, ReleasePflexSegmentRunArgs)
+    assert run_args.input == ReleasePflexSegmentInput(
+        site="site1", env="prod", kind="hosted", mce="ocp4-prod-mce-site1-a",
+        cluster_folder="ocp4-prod-herzi-site1", cluster="prod-herzi-site1", branch="remove-csi-herzi",
+    )
+    assert ReleasePflexSegmentRunArgs.model_validate_json(run_args.model_dump_json()) == run_args
+
+
+def test_release_pflex_takes_the_folder_and_an_mces_own(make_client):
+    fake = _release_pflex_client()
+    client = make_client(fake)
+    assert client.post(_RELEASE_PFLEX, json={**_RELEASE_PFLEX_BODY, "csi_path": _IN_CLUSTER_CSI.removesuffix("/csi.yaml")}).status_code == 202
+    (run_args,) = fake.args
+    assert (run_args.input.kind, run_args.input.cluster, run_args.input.cluster_folder) == ("mce", "prod-mce-site1-a", None)
+    assert fake.started == ["release-pflex-segment-prod-mce-site1-a"]
+
+
+def test_release_pflex_conflicts_while_its_own_run_is_going(make_client):
+    fake = _release_pflex_client()
+    client = make_client(fake)
+    assert client.post(_RELEASE_PFLEX, json=_RELEASE_PFLEX_BODY).status_code == 202
+    response = client.post(_RELEASE_PFLEX, json=_RELEASE_PFLEX_BODY)
+    assert response.status_code == 409
+    assert "release-pflex-segment-prod-herzi-site1" in response.json()["detail"]
+
+
+def test_release_pflex_is_refused_with_a_423_while_the_clusters_allocation_runs(make_client):
+    fake = _release_pflex_client(running={"allocate-pflex-segment-prod-herzi-site1"})
+    response = make_client(fake).post(_RELEASE_PFLEX, json=_RELEASE_PFLEX_BODY)
+    assert response.status_code == 423
+    assert "allocate-pflex-segment-prod-herzi-site1 is running" in response.json()["detail"]
+    assert fake.started == []
+
+
+def test_release_pflex_starts_once_the_clusters_allocation_has_closed(make_client):
+    fake = _release_pflex_client(closed={"allocate-pflex-segment-prod-herzi-site1"})
+    assert make_client(fake).post(_RELEASE_PFLEX, json=_RELEASE_PFLEX_BODY).status_code == 202
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"csi_path": _HOSTED_CSI},
+        {"branch": "remove-csi-herzi"},
+        {**_RELEASE_PFLEX_BODY, "storage_name": "pflex-site1-a"},
+        {**_RELEASE_PFLEX_BODY, "cluster": "prod-herzi-site1"},
+        {**_RELEASE_PFLEX_BODY, "csi_path": "sites/site1/prod/upi/ocp4-prod-upi-site1-a/csi/csi.yaml"},
+        {**_RELEASE_PFLEX_BODY, "csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/nncp-pf"},
+        {**_RELEASE_PFLEX_BODY, "branch": "two..dots"},
+    ],
+    ids=["no branch", "no path", "a storage name", "a cluster", "a UPI cluster", "not a csi folder", "a bad branch"],
+)
+def test_release_pflex_takes_allocates_body_and_nothing_else(make_client, body):
+    fake = _release_pflex_client()
+    response = make_client(fake).post(_RELEASE_PFLEX, json=body)
     assert response.status_code == 422
     assert fake.started == []

@@ -479,3 +479,44 @@ async def test_the_nncp_values_are_published_to_the_redbull_sig_with_the_day2_to
     publication = await env.run(limb.publish_nncp_values, request)
     assert publication.changed and publication.commit_sha == "e" * 40
     assert seen == {"repo_url": _REDBULL_URL, "token": "sig-token", "request": request}
+
+
+
+# --- release-pflex-segment's two: the same sigs, the same token ------------------------------
+
+
+async def test_the_csi_removal_is_inspected_in_the_block_sig_whatever_the_request(env, monkeypatch):
+    from shared.models.segment_lifecycle import CsiRemoval, CsiRemovalRequest
+
+    seen = {}
+
+    async def fake_inspect(**kwargs):
+        seen.update(kwargs)
+        return CsiRemoval(path="p/csi", branch=kwargs["request"].branch, revision="c" * 40, default_branch="main",
+                          default_revision="d" * 40, csi_file="p/csi/csi.yaml", storage_name="pflex-site1-a")
+
+    monkeypatch.setattr(csi_folder, "inspect_removal", fake_inspect)
+    request = CsiRemovalRequest(**_PFLEX_LOCATION, branch="remove-csi-herzi")
+    removal = await env.run(limb.inspect_csi_removal, request)
+    assert removal.storage_name == "pflex-site1-a"
+    assert seen == {"repo_url": _BLOCK_URL, "token": "test-git-token", "request": request}
+
+
+async def test_the_nncp_folders_are_removed_in_the_redbull_sig_with_the_day2_token(env, monkeypatch):
+    from shared.models.segment_lifecycle import NncpRemoval, NncpRemovalRequest
+    from shared.settings.cluster_lifecycle import ClusterLifecycleActivitySettings
+
+    monkeypatch.setenv("DAY2_GIT_TOKEN", "sig-token")
+    monkeypatch.setattr(limb, "_settings", ClusterLifecycleActivitySettings())
+    seen = {}
+
+    async def fake_remove(**kwargs):
+        seen.update(kwargs)
+        return NncpRemoval(branch="main", folders=["f/nncp-pf"], removed=["f/nncp-pf/values.yaml"], changed=True,
+                           commit_sha="e" * 40)
+
+    monkeypatch.setattr(nncp_values, "remove", fake_remove)
+    request = NncpRemovalRequest(**_PFLEX_LOCATION, cluster="prod-herzi-site1", storage_name="pflex-site1-a")
+    removal = await env.run(limb.remove_nncp_folders, request)
+    assert removal.changed and removal.removed == ["f/nncp-pf/values.yaml"]
+    assert seen == {"repo_url": _REDBULL_URL, "token": "sig-token", "request": request}

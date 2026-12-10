@@ -27,6 +27,10 @@ from shared.models.cluster_lifecycle import (
 from shared.models.segment_lifecycle import (
     CsiFolder,
     CsiFolderRequest,
+    CsiRemoval,
+    CsiRemovalRequest,
+    NncpRemoval,
+    NncpRemovalRequest,
     NncpTarget,
     NncpTargetRequest,
     NncpValuesPublication,
@@ -290,5 +294,50 @@ async def publish_nncp_values(request: NncpValuesRequest) -> NncpValuesPublicati
     "already so" if the push had landed. Raises Day2PathInvalidError,
     NncpClusterFolderMissingError and NncpValuesConflictError (deterministic,
     non-retryable); ValuesBranchNotFoundError is retried.
+    """
+    ...
+
+
+# release-pflex-segment (workflow_domains/segment_lifecycle/release_pflex_segment.py),
+# allocate-pflex-segment's undo, through the same limb and the same token.
+
+
+@activity.defn
+async def inspect_csi_removal(request: CsiRemovalRequest) -> CsiRemoval:
+    """Check the cluster's whole `csi/` folder is GONE from `request.branch` of
+    the block sig, and read what csi.yaml on the sig's DEFAULT branch says.
+
+    The branch is the caller's (read once, never cached); the default branch is
+    read through a snapshot. The csi folder still on the branch — csi.yaml, any
+    other file, or a symbolic link at its path — is CsiFolderStillPresentError,
+    naming what is left. On the default branch, a csi.yaml whose storage array
+    cannot be read is CsiStorageNameError (a symbolic link, a non-file, an
+    oversize or non-UTF-8 file included); no csi.yaml there is `storage_name`
+    None, a normal answer (the merge request was already merged).
+
+    Observe-only, so trivially idempotent. Raises, all deterministic:
+    Day2PathInvalidError (before any git call), CsiFolderStillPresentError,
+    CsiStorageNameError, and ValuesBranchNotFoundError (no such branch) — which
+    THIS call's workflow lists as non-retryable, since the caller named the
+    branch. An unreachable repo is the retryable ValuesRepoGitError.
+    """
+    ...
+
+
+@activity.defn
+async def remove_nncp_folders(request: NncpRemovalRequest) -> NncpRemoval:
+    """Delete the cluster's `nncp-pf/` folder — and a HOSTED cluster's
+    `nmstate/` — WHOLE, whatever they hold, on the redbull sig's default branch,
+    in ONE commit. Never an MCE's nmstate (the sig's `defaults/mces/`), never
+    anything else of the cluster's folder.
+
+    ONE fresh clone per attempt holds the check and the push. A folder that is
+    not there is already removed: nothing of it is pushed, and with none there
+    `changed=False`, nothing pushed — a cluster folder that is gone included.
+    A symbolic link on either path is NncpValuesConflictError, nothing removed.
+    A push the remote rejects (the branch moved) is the retryable
+    ValuesRepoGitError: the retry re-clones and finds the folders gone if the
+    push had landed. Raises Day2PathInvalidError and NncpValuesConflictError
+    (deterministic, non-retryable); ValuesBranchNotFoundError is retried.
     """
     ...

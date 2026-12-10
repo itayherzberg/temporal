@@ -56,9 +56,10 @@ for the csi read — the caller named it — and retried everywhere else, where 
 branch is the redbull sig's default one (a repo to fix, not a run to fail).
 
 Nothing is undone on failure or cancel: the attachment is idempotent, so a
-re-run takes it up again and converges. There is no release workflow yet; a
-csi merge request that is dropped leaves the allocation and the values in
-place.
+re-run takes it up again and converges. A csi merge request that is dropped
+leaves the allocation and the values in place: release-pflex-segment
+(release_pflex_segment.py) takes them away once block's branch deletes the
+csi folder. The route refuses (423) while that release runs for the cluster.
 
 Never: a write to the block sig, a registration of a cluster in the redbull
 sig, an overwrite of an existing values.yaml, a choice of sig, operator or

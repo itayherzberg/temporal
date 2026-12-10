@@ -1,4 +1,8 @@
-"""day2's cluster folders, for allocate-pflex-segment: the ONE place its paths are spelled.
+"""day2's cluster folders, for allocate- and release-pflex-segment: the ONE place their paths are spelled.
+
+release-pflex-segment is allocate's undo: it requires the cluster's whole
+`csi/` folder gone from the caller's block branch, and deletes the cluster's
+`nncp-pf/` (and a hosted cluster's `nmstate/`) folders in the redbull sig.
 
 day2 (gitops-day2-prod) keeps one GitLab project per sig, each with the same
 tree at its root: a hosted cluster is `sites/<site>/<env>/mces/<mce>/<cluster>/`
@@ -150,7 +154,7 @@ def parse_csi_path(path: str) -> CsiLocation:
     )
     if len(parts) == 6 and parts[0] == "sites" and parts[3] == "upi" and parts[5] == CSI_OPERATOR:
         raise Day2PathError(
-            "a UPI cluster's csi folder is not supported: allocate-pflex-segment serves hosted clusters "
+            "a UPI cluster's csi folder is not supported: allocate- and release-pflex-segment serve hosted clusters "
             f"and MCEs only ({shape})"
         )
     if len(parts) != 7 or parts[0] != "sites" or parts[3] != "mces" or parts[6] != CSI_OPERATOR:
@@ -183,23 +187,52 @@ def cluster_folder_path(*, site: str, env: str, kind: str, mce: str, cluster_fol
     return "/".join(["sites", site, env, "mces", mce, IN_CLUSTER if kind == KIND_MCE else str(cluster_folder)])
 
 
+def csi_folder_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
+    """`<cluster folder>/csi`, in the block sig: what release-pflex-segment requires GONE from the branch."""
+    folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{CSI_OPERATOR}"
+
+
 def csi_file_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
     """`<cluster folder>/csi/csi.yaml`, in the block sig."""
+    folder = csi_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{CSI_FILE}"
+
+
+def nncp_folder_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
+    """`<cluster folder>/nncp-pf`, in the redbull sig: release-pflex-segment deletes it whole."""
     folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
-    return f"{folder}/{CSI_OPERATOR}/{CSI_FILE}"
+    return f"{folder}/{NNCP_PF_OPERATOR}"
+
+
+def nmstate_folder_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
+    """`<cluster folder>/nmstate`, in the redbull sig: release-pflex-segment deletes it whole for a
+    HOSTED cluster only (an MCE's nmstate is the sig's `defaults/mces/`, never touched)."""
+    folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{NMSTATE_OPERATOR}"
+
+
+def release_folder_paths(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> list[str]:
+    """The redbull sig folders release-pflex-segment deletes for the cluster, in this order:
+    nncp-pf's, then (a hosted cluster only) nmstate's."""
+    parts = {"site": site, "env": env, "kind": kind, "mce": mce, "cluster_folder": cluster_folder}
+    folders = [nncp_folder_path(**parts)]
+    if kind == KIND_HOSTED:
+        folders.append(nmstate_folder_path(**parts))
+    return folders
 
 
 def nncp_values_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
     """`<cluster folder>/nncp-pf/values.yaml`, in the redbull sig."""
-    folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
-    return f"{folder}/{NNCP_PF_OPERATOR}/{NNCP_VALUES_FILE}"
+    folder = nncp_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{NNCP_VALUES_FILE}"
 
 
 def nmstate_values_path(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> str:
     """`<cluster folder>/nmstate/values.yaml`, in the redbull sig, beside nncp-pf's.
     Written for a hosted cluster only; the path is built for either kind."""
-    folder = cluster_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
-    return f"{folder}/{NMSTATE_OPERATOR}/{NMSTATE_VALUES_FILE}"
+    folder = nmstate_folder_path(site=site, env=env, kind=kind, mce=mce, cluster_folder=cluster_folder)
+    return f"{folder}/{NMSTATE_VALUES_FILE}"
 
 
 def nncp_deploy_config_paths(*, site: str, env: str, kind: str, mce: str, cluster_folder: str | None) -> list[str]:

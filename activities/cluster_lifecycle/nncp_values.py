@@ -41,7 +41,9 @@ What is this module's, not git's:
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from pathlib import Path
 
 from activities import day1_repo, git_repo
@@ -49,6 +51,8 @@ from activities.cluster_lifecycle import sig_tree
 from shared import day2_paths
 from shared.exceptions import NncpClusterFolderMissingError, NncpValuesConflictError, NncpValuesInvalidError
 from shared.models.segment_lifecycle import (
+    NncpRemoval,
+    NncpRemovalRequest,
     NncpSegment,
     NncpTarget,
     NncpTargetRequest,
@@ -60,6 +64,10 @@ from shared.models.segment_lifecycle import (
 # the writer, so it must not vary per environment.
 NNCP_AUTHOR = git_repo.GitIdentity(
     name="allocate-pflex-segment-workflow", email="allocate-pflex-segment-workflow@redbull.local"
+)
+# release-pflex-segment's removal commits.
+RELEASE_AUTHOR = git_repo.GitIdentity(
+    name="release-pflex-segment-workflow", email="release-pflex-segment-workflow@redbull.local"
 )
 
 CLUSTER_SEG_KEY = "cluster_seg"
@@ -249,3 +257,84 @@ def _nmstate_to_write(root: Path, path: str, repo: str) -> str | None:
             f"{where} exists and is not a file. Nothing was pushed — remove it there, then run again"
         )
     return None
+
+
+# --- release-pflex-segment ------------------------------------------------------------------
+
+
+def _files_under(root: Path, folder: str) -> list[str]:
+    """Every path git tracks under `folder` as the clone holds it: its files, and links (never followed)."""
+    top = root / folder
+    if not top.is_dir():
+        return [folder]
+    found = []
+    for directory, subdirectories, files in os.walk(top, followlinks=False):
+        relative = Path(directory).relative_to(root).as_posix()
+        found += [f"{relative}/{name}" for name in files]
+        found += [f"{relative}/{name}" for name in subdirectories if (Path(directory) / name).is_symlink()]
+    return sorted(found)
+
+
+def _holds_anything(root: Path, folder: str) -> bool:
+    """Whether git would keep `folder` in a commit: it holds at least one file or link."""
+    top = root / folder
+    if not top.is_dir():
+        return False
+    for directory, subdirectories, files in os.walk(top, followlinks=False):
+        if files or any((Path(directory) / name).is_symlink() for name in subdirectories):
+            return True
+    return False
+
+
+async def remove(*, repo_url: str, token: str, request: NncpRemovalRequest) -> NncpRemoval:
+    """Delete the cluster's nncp-pf folder — and a hosted cluster's nmstate folder — WHOLE, whatever
+    they hold, on the redbull sig's default branch, in one commit.
+
+    Already gone is success (`changed=False`, nothing pushed), the cluster's own
+    folder included: a release meets what an earlier run or a person already
+    removed. Only these folders are touched — never an MCE's nmstate (the sig's
+    `defaults/mces/`), never anything else of the cluster's folder. A symbolic
+    link on either path is NncpValuesConflictError, nothing removed: a branch
+    is content its author chose, and a link must not make the run delete
+    something outside the cluster's folder."""
+    parts = sig_tree.location(request)
+    repo = f"{day2_paths.REDBULL_SIG} sig"
+    folders = day2_paths.release_folder_paths(**parts)
+    registering = day2_paths.registering_folder(**parts)
+    branch = await git_repo.default_branch(repo_url=repo_url, token=token, repo=repo)
+    async with git_repo.fresh_clone(
+        repo_url=repo_url, token=token, repo=repo, prefix="nncp-pf-release-", branch=branch,
+        missing_message=f"the {repo}'s default branch {branch!r} vanished between ls-remote and the clone",
+    ) as sig:
+        # Every check before any delete: a refusal leaves the clone, and the sig, untouched.
+        for folder in folders:
+            link = sig_tree.link_in(sig.path, folder)
+            if link is not None:
+                raise NncpValuesConflictError(
+                    f"{folder} in the {repo}: `{link}` is a symbolic link — nothing is deleted through one. "
+                    "Nothing was pushed or released; remove the link there, then run again"
+                )
+        present = [folder for folder in folders if (sig.path / folder).exists()]
+        removed = sorted(path for folder in present for path in _files_under(sig.path, folder))
+        for folder in present:
+            target = sig.path / folder
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        # The folder that REGISTERS the cluster (a hosted cluster's own, an MCE's MCE folder):
+        # holding nothing more, git drops it with this commit.
+        emptied = bool(present) and not _holds_anything(sig.path, registering)
+        if not present:
+            return NncpRemoval(branch=branch, folders=folders, removed=[], changed=False, commit_sha=None)
+        what = " and ".join(Path(folder).name for folder in present)
+        on = f" on {request.storage_name}" if request.storage_name else ""
+        sha = await sig.commit_and_push(
+            paths=present,
+            message=f"chore: remove {what} of {request.cluster}{on} [release-pflex-segment-workflow]",
+            author=RELEASE_AUTHOR,
+        )
+        return NncpRemoval(
+            branch=branch, folders=folders, removed=removed, changed=True, commit_sha=sha,
+            cluster_folder_emptied=emptied,
+        )

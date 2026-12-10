@@ -38,6 +38,7 @@ from shared.consts import (
     PROVISION_CLUSTER_WORKFLOW_QUEUE,
     PROVISION_DELL_SERVER_WORKFLOW_QUEUE,
     PUBLISH_INFRAENV_TO_PXE_SERVER_WORKFLOW_QUEUE,
+    RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE,
     RELEASE_SEGMENT_WORKFLOW_QUEUE,
     REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE,
     SCALE_DOWN_NODEPOOL_WORKFLOW_QUEUE,
@@ -66,6 +67,9 @@ from workflow_domains.segment_lifecycle.allocate_segment import (
 )
 from workflow_domains.segment_lifecycle.initialize_segment import (
     InitializeSegmentWorkflow,
+)
+from workflow_domains.segment_lifecycle.release_pflex_segment import (
+    ReleasePflexSegmentWorkflow,
 )
 from workflow_domains.segment_lifecycle.release_segment import (
     ReleaseSegmentWorkflow,
@@ -115,6 +119,7 @@ _WORKER_SPECS: list[tuple[str, list[type]]] = [
     (PROVISION_CLUSTER_WORKFLOW_QUEUE, [ProvisionClusterWorkflow]),
     (PROVISION_DELL_SERVER_WORKFLOW_QUEUE, [ProvisionDellServerWorkflow]),
     (PUBLISH_INFRAENV_TO_PXE_SERVER_WORKFLOW_QUEUE, [PublishInfraEnvToPxeServerWorkflow]),
+    (RELEASE_PFLEX_SEGMENT_WORKFLOW_QUEUE, [ReleasePflexSegmentWorkflow]),
     (RELEASE_SEGMENT_WORKFLOW_QUEUE, [ReleaseSegmentWorkflow]),
     (REMOVE_SERVER_FROM_MCE_WORKFLOW_QUEUE, [RemoveServerFromMceWorkflow]),
     (SCALE_DOWN_NODEPOOL_WORKFLOW_QUEUE, [ScaleDownNodePoolWorkflow]),

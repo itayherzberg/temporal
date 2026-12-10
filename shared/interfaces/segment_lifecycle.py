@@ -19,6 +19,7 @@ from shared.models.segment_lifecycle import (
     Layer2AllocationLookupRequest,
     Layer2AllocationRequest,
     Layer2Array,
+    Layer2ReleaseRequest,
     SegmentAllocation,
     SegmentAllocationRequest,
     SegmentEntry,
@@ -244,5 +245,28 @@ async def find_layer2_allocation(request: Layer2AllocationLookupRequest) -> Laye
     array holding the cluster is an EMPTY list, a normal answer: the workflow
     decides what the count means. Observe-only. Any failure is the retryable
     SegmentsManagerError.
+    """
+    ...
+
+
+# --- release-pflex-segment --------------------------------------------------
+# allocate-pflex-segment's undo. It reads the cluster's arrays through
+# find_layer2_allocation above (before, to know which array, and after, to
+# verify), and detaches it with the one call below.
+
+
+@activity.defn
+async def release_layer2_segments(request: Layer2ReleaseRequest) -> None:
+    """Detach the cluster from the storage array; its /24s become free again
+    (POST /api/layer2-segments/release, bearer SEGMENTS_MANAGER_API_TOKEN).
+
+    Idempotent SERVER-side: a cluster that is not attached is a 200 too. The
+    two 200 answers differ only in their message text, which is never read —
+    the workflow tells "released" from "was not attached" by
+    find_layer2_allocation before and after. A 404 is told apart by a
+    follow-up READ: the list has no array of the name, Layer2ArrayNotFoundError;
+    otherwise retried. Also raises Layer2ReleaseRejectedError (400/422) and
+    SegmentsManagerAuthError (401/403), both deterministic, non-retryable;
+    everything else is the retryable SegmentsManagerError.
     """
     ...

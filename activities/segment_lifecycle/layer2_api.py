@@ -17,6 +17,10 @@ them. Three calls are the whole surface:
     Idempotent server-side per (storage_name, cluster_name).
   * GET  /api/layer2-segments?cluster_name=<c>&vendor=<v>    — public. Returns
     WHOLE arrays; the cluster is picked out of each one's `clusters` here.
+  * POST /api/layer2-segments/release                        — Bearer token.
+    release-pflex-segment's. Idempotent server-side: a cluster that is not
+    attached is a 200 as well, and the two 200s differ only in message text,
+    which is never read — the workflow reads the arrays before and after.
 
 The allocation answers three statuses that each mean two things, one permanent
 and one transient. They are told apart by a follow-up READ, never by the
@@ -28,6 +32,9 @@ message text (which the Segments Manager is free to reword):
        it reports a free slot (its database is unreachable)  -> retried
   404  the list has no array of that name                    -> permanent
        the list is a 404 too (no layer 2 routes deployed)    -> retried
+
+The release's 404 is told apart the same way: the list has no array of that
+name -> permanent; the array is listed -> retried.
 
 A follow-up read that itself fails is the retryable SegmentsManagerError: the
 next attempt asks again.
@@ -44,6 +51,7 @@ from shared.exceptions import (
     Layer2ArrayFullError,
     Layer2ArrayNotFoundError,
     Layer2ClusterOnAnotherArrayError,
+    Layer2ReleaseRejectedError,
     SegmentsManagerAuthError,
     SegmentsManagerError,
 )
@@ -52,6 +60,7 @@ from shared.models.segment_lifecycle import (
     Layer2AllocationLookup,
     Layer2AllocationRequest,
     Layer2Array,
+    Layer2ReleaseRequest,
     Layer2Segment,
 )
 
@@ -67,6 +76,7 @@ _TLS_VERIFY = False
 
 _ARRAYS_PATH = "/api/layer2-segments"
 _ALLOCATE_PATH = "/api/layer2-segments/allocate"
+_RELEASE_PATH = "/api/layer2-segments/release"
 
 # The most of an answer's text an error carries (history records it verbatim).
 _MAX_DETAIL_CHARS = 500
@@ -291,3 +301,32 @@ def _allocation(action: str, resp: httpx.Response, request: Layer2AllocationRequ
     return Layer2Allocation(
         storage_name=request.storage_name, vendor=vendor, site=site, cluster=request.cluster, segments=segments,
     )
+
+
+async def release(base_url: str, token: str, request: Layer2ReleaseRequest) -> None:
+    """Detach the cluster from the array. Any 200 is success — whether the
+    cluster was attached is the caller's to read, never this answer's text."""
+    action = f"Layer 2 release of {request.cluster!r} from storage array {request.storage_name!r}"
+    async with _client(base_url) as client:
+        try:
+            resp = await client.post(
+                _RELEASE_PATH,
+                json={"storage_name": request.storage_name, "cluster_name": request.cluster},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise SegmentsManagerError(f"{action} failed: {_bounded(str(exc))}") from exc
+        if resp.status_code == 200:
+            return
+        if resp.status_code in (400, 422):
+            raise Layer2ReleaseRejectedError(f"{action} rejected ({resp.status_code}): {_detail(resp)}")
+        if resp.status_code == 404:
+            rows = await _list_arrays(client, action, {"storage_name": request.storage_name})
+            if _named(rows, request.storage_name) is None:
+                raise Layer2ArrayNotFoundError(
+                    f"{action}: the Segments Manager has no storage array named {request.storage_name!r} any more "
+                    "— it was deleted after the cluster was read on it (an array with a cluster attached cannot be). "
+                    "Run again: a re-run finds the cluster on no array and completes"
+                )
+            raise SegmentsManagerError(f"{action} answered 404 though the array is listed; asking again: {_detail(resp)}")
+        _unexpected(action, resp)

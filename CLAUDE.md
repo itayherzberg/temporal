@@ -226,8 +226,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   reason it holds allocate-pflex-segment's three git steps (2026-12-04, §4): `read_csi_folder`
   (the `block` sig, a caller-named branch), `inspect_nncp_target` and `publish_nncp_values` (the
   `redbull` sig's default branch) — the day2 token is here, so the segment-lifecycle limb gets
-  no git token and no git binary back. Which sig each reaches is a constant
-  (`shared/day2_paths.py`), never a request field.
+  no git token and no git binary back — and release-pflex-segment's two (2026-12-10, §4):
+  `inspect_csi_removal` (the `block` sig) and `remove_nncp_folders` (the `redbull` sig). Which
+  sig each reaches is a constant (`shared/day2_paths.py`), never a request field.
 - **Brain is ONE deployment for every domain**, not one per workflow — the `workflows-orchestrator`
   chart is standalone, deployed once. Each new domain adds `activities/<domain>/` + a
   `gitops/charts/<domain>-worker/` chart folder (plus its `gitops/services/` app.yaml) and registers
@@ -253,13 +254,14 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   one id — and, where the workflow's scope includes one, the segment TYPE: allocation is scoped per
   (cluster, site, type), so `allocate-segment-<TYPE>-<cluster>` without the type would make two
   legitimate allocations of one cluster collide. (initialize-segment's id has no type because a
-  segment is created without one — §4.) The domain currently holds FOUR workflows
-  (`initialize-segment`, `allocate-segment`, `release-segment`, `allocate-pflex-segment`), each on
-  its own workflow queue, sharing the one limb deployment. release-segment's id mirrors allocate's
+  segment is created without one — §4.) The domain currently holds FIVE workflows
+  (`initialize-segment`, `allocate-segment`, `release-segment`, `allocate-pflex-segment`,
+  `release-pflex-segment`), each on its own workflow queue, sharing the one limb deployment. release-segment's id mirrors allocate's
   (`release-segment-<TYPE>-<cluster>`): it gives back the one allocation a (cluster, type) holds.
   allocate-pflex-segment's is `allocate-pflex-segment-<cluster>`, the cluster as the Segments
   Manager names it: the workflow's name carries the vendor, and the Segments Manager allows a
-  cluster ONE array of a vendor, so nothing else scopes a run. Id builders live in `shared/workflow_ids.py` — ONE definition per scheme, importable
+  cluster ONE array of a vendor, so nothing else scopes a run. release-pflex-segment's mirrors it,
+  `release-pflex-segment-<cluster>`, and each route refuses (423) while the other's id runs. Id builders live in `shared/workflow_ids.py` — ONE definition per scheme, importable
   from both routers and workflow code. The routers are the only callers today, but the location is
   deliberate: a workflow file can never import a router (FastAPI ≠ sandbox-safe), so the moment a
   workflow needs a sibling's id a router-side scheme would have to be duplicated.
@@ -2100,10 +2102,11 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     `operators/nncp-pf/nncp-pf.yaml` (or a default's, or the cluster's own) the cluster's leaf
     Application has no chart to render, which is the `redbull` sig's to add; the run completes
     and says so in `result.warnings`, listing where it looked.
-  - **Nothing is undone on failure**: the allocation is idempotent and a re-run converges. There
-    is NO release workflow yet: a dropped merge request leaves the cluster attached and its
-    values.yaml in place; moving a cluster to another array is refused by the Segments Manager
-    until it is released there by hand (`POST /api/layer2-segments/release`).
+  - **Nothing is undone on failure**: the allocation is idempotent and a re-run converges. A
+    dropped merge request leaves the cluster attached and its values.yaml in place, and moving a
+    cluster to another array is refused by the Segments Manager until it is released from the
+    first: both are release-pflex-segment's (the next bullet, 2026-12-10). An attachment made under
+    the bare name before 2026-12-07 is still released by hand (`POST /api/layer2-segments/release`).
   - **Beyond the reviewed plan, the lead's**: `Layer2AllocationRejectedError` and
     `NncpValuesInvalidError` (two permanent classes the plan's list lacked),
     `activities/cluster_lifecycle/sig_tree.py` (the path re-validation and the symlink guards both
@@ -2248,6 +2251,100 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
     and `free` is NOT capacity less the clusters, a cluster attached outside the allocatable
     range uses no slot, which is what that instance's seed data showed), and the deployed
     chart's worker (the image was never built: the limbs ran from source).
+- **release-pflex-segment is allocate-pflex-segment's undo, with the same request: once the `block`
+  sig's branch has deleted the cluster's WHOLE `csi/` folder, it deletes the cluster's `nncp-pf/`
+  (and a hosted cluster's `nmstate/`) in the `redbull` sig and releases the cluster from its
+  PowerFlex array** (`workflow_domains/segment_lifecycle/release_pflex_segment.py`, own queue
+  `release-pflex-segment-workflow`, id `release-pflex-segment-<cluster>`, API `POST
+  /workflows/segment-lifecycle/release-pflex-segment` with `csi_path` and `branch`, nothing else —
+  allocate's body and parser, `_PflexRequest` in the router). Designed and built with the operator
+  2026-12-10 (plan `~/.claude/plans/iv-e-done-implementing-allocat-peaceful-quilt-of-*.md`); (operator)
+  marks theirs, the rest is the lead's, to confirm. Block's CI will start it from the merge
+  request's branch, as it starts allocate; that job is NOT built yet (operator: "later"). Phases
+  `checking-csi-removal` → `locating-allocation` → `removing-nncp-folders` →
+  `releasing-layer2-segments` → `verifying-release`. The pieces that are decisions:
+  - **The WHOLE csi folder must be gone from the branch** (operator: "deleting csi.yaml is not
+    enough"): anything of `<cluster folder>/csi/` on it — csi.yaml, another file, a symbolic link
+    at the path (named, never followed) — is `CsiFolderStillPresentError` (permanent), listing what
+    is left, before anything changes. `inspect_csi_removal` reads the branch once (`read_once`) and
+    the sig's DEFAULT branch through a snapshot.
+  - **The array released is the Segments Manager's, and csi.yaml must AGREE with it** (operator: "if
+    there is diff it is better to fail" — allocate attached the cluster to the array that file names).
+    The deleted file is still on block's default branch until the merge, so it is read there
+    (allocate's own `csi_folder.parse`). It names another array than `find_layer2_allocation` has
+    `ocp4-<cluster>` on, or that array is at another site than the path's:
+    `CsiStorageNameMismatchError` (WORKFLOW-RAISED), nothing deleted or released. A csi.yaml there
+    that names no array (a link, not a file, oversize, not UTF-8, no `extraValuesFile`) is
+    `CsiStorageNameError` — never a skipped check (the lead's). No csi.yaml on the default branch
+    (a re-run after the merge) releases what the Segments Manager holds, unchecked (the lead's).
+    Two arrays: `Layer2AllocationAmbiguousError`. Only the `ocp4-` spelling is looked up (as
+    allocate); a bare-name attachment is released by hand, the no-op's warning says so.
+  - **`nncp-pf/` and a hosted cluster's `nmstate/` are deleted WHOLE, whatever they hold**
+    (operator), in ONE commit on the `redbull` sig's default branch, every file listed
+    (`removed_paths`). Never an MCE's nmstate (the sig's `defaults/mces/`), never anything else of
+    the cluster's folder. A folder already gone — the cluster's own folder included — is success;
+    with nothing there nothing is pushed. A symbolic link on either path is
+    `NncpValuesConflictError`, nothing deleted. A hosted cluster's folder left holding nothing is
+    dropped by git: a WARNING (allocate refuses the cluster until it is registered again). The
+    deletion is `shutil.rmtree` in the clone and `commit_and_push(paths=<the folders that
+    existed>)`: `git add -- <a deleted folder>` stages its removal (pinned on real bare repos,
+    `tests/test_release_pflex_git.py`); a pathspec matching nothing fails, so only existing
+    folders are passed. Author `release-pflex-segment-workflow`.
+  - **Git BEFORE the pool** (the lead's, release-segment's order): the network config leaves git
+    before the /24s can go to another cluster. The folders are removed even when the cluster is on
+    no array (leftovers); the release happens only when it was attached, and is VERIFIED by
+    read-back (`Layer2ReleaseNotConfirmedError`, WORKFLOW-RAISED: the cluster on any PowerFlex
+    array after it).
+  - **The release's two 200s are never told apart by text** (`layer2_api.release`): "released" and
+    "was not attached" come from the reads before and after. 400/422 is `Layer2ReleaseRejectedError`
+    (permanent); 404 is settled by the list — the array gone is `Layer2ArrayNotFoundError`, whose
+    message says a re-run completes (an array with a cluster attached cannot be deleted), else
+    retried; 401/403 `SegmentsManagerAuthError`.
+  - **A run with nothing left to do COMPLETES** (`released: false`, `changed: false`, a warning), so a
+    repeated pipeline stays green. Nothing is undone on failure; a re-run converges.
+  - **The sibling refusal is a 423, both ways** (operator: refuse while the other runs; the lead
+    chose the code): allocate's route answers 423 while `release-pflex-segment-<cluster>` RUNS, the
+    release route while `allocate-pflex-segment-<cluster>` runs (`_refuse_while_running`, a
+    `describe()` before the start; a small window remains). NOT 409: block's allocate script adopts
+    ANY 409 from its route as its own run going and would report an OLD allocate run's outcome
+    green; a 423 is a refused start there, the job red (pinned in
+    `tests/test_block_ci_allocate_pflex.py`).
+  - **Known limits, documented not built**: day2 deleting a chart folder leaves its workload on the
+    cluster (day2's ARCHITECTURE §6-2), and the Segments Manager hands a freed /24 to the next cluster
+    at once — the run cannot see the nodes, so a released cluster's NNCPs are removed there by a
+    person. And the release runs BEFORE the merge: a merge request then closed leaves csi on block's
+    `main` with the networks gone, and nothing allocates them again (the file is never "added"
+    again) — allocate's route by hand. And the guard proves only that the BRANCH holds no csi
+    folder: a branch cut before the folder was ever added passes it too. Block's CI, which will
+    start the release only for a csi folder its merge request DELETES (a diff), is the real
+    protection; a call by hand must name the right branch.
+  - **No new setting, no chart change**: allocate's workers, URLs and tokens. Deploy order: the
+    brain, then both limbs (a lagging limb answers "not registered" and the run waits).
+  - **THE 2026-12-10 LAB (cluster-qcl8n) ran the branch against the real GitLab and Segments
+    Manager**: brain, API and both limbs from source on a LOCAL Temporal dev server (the platform's
+    release there polls the same queues with `main`'s code), the deployed worker's group token,
+    fixtures `ocp4-prod-cirel-{1,2}-site1` (hosted, under `ocp4-prod-mce-site1-a`) and the MCE
+    `ocp4-prod-mce-cirel-site2-a`, each allocated first by the REAL allocate-pflex-segment of the
+    same branch. Every git fixture went in by a PLAIN push, never a merge request (one would start
+    block's pipeline on the deployed release); none made a pipeline. Proven: a branch keeping the
+    csi folder and one deleting csi.yaml alone (another file left) → `CsiFolderStillPresentError`
+    naming what is left, nothing changed; a missing branch → `ValuesBranchNotFoundError` in
+    seconds; a hosted release → `nncp-pf/` (with a hand-written file) and `nmstate/` gone in ONE
+    commit to `sigs/redbull`'s PROTECTED `main` by the group token, `.gitkeep` kept, the cluster on
+    no array; the same request again → green, `released: false`, `changed: false`, nothing pushed;
+    the MCE → `in-cluster/nncp-pf` only, a hand-made `in-cluster/nmstate/values.yaml` kept;
+    csi.yaml on block's main naming `pflex-s1-02` for a cluster on `pflex-s1-01` →
+    `CsiStorageNameMismatchError`, nothing changed; folders deleted by hand → released,
+    `changed: false`; released by hand in the Segments Manager → folders removed, `released: false`
+    with its warning; the 423 BOTH WAYS on real runs (each held RUNNING by stopping the
+    cluster-lifecycle limb), the held run completing once the limb was back; a UPI path → 422.
+    Ten of its histories are goldens (`tests/histories/release_pflex_segment/lab-cluster-qcl8n-*`),
+    neither token in any. Found there: the UPI 422 still said "allocate-pflex-segment serves…" on
+    the release route (fixed), and that Segments Manager now releases an HC or MCE layer 3 segment
+    by `segment` alone (`cluster_name` is a 400 there but for UPI). NOT proven there: block's CI
+    (the release job is not built), Argo CD acting on the deleted folders (no Argo CD there reads a
+    sig), the array-deleted 404 and `Layer2ReleaseNotConfirmedError` (unit tests only), an MCE
+    folder emptied by the removal, and the deployed charts' workers.
 - **THE FIREWALL FLOW IS GONE. Do not re-add it.** There used to be another dependency here: the
   **next** connectivity service, another team's air-gapped firewall approver. initialize-segment
   discovered same-site peers, submitted open-rules requests (plus MCE↔BMC rules from a
@@ -2400,7 +2497,9 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   csi read (2026-12-04, §4): the branch is the caller's, so one that does not exist is a wrong
   request — the workflow keeps TWO retry policies built from one tuple, the missing branch
   permanent for `read_csi_folder` and retried for its two calls on the `redbull` sig's default
-  branch (`TestAllocatePflexSegmentClassification` pins which call runs under which). The
+  branch (`TestAllocatePflexSegmentClassification` pins which call runs under which) — and
+  release-pflex-segment's block read, `inspect_csi_removal`, the same way (2026-12-10,
+  `TestReleasePflexSegmentClassification`). The
   earlier one, allocate-segment's caller-named branch, went on 2026-11-11 (§4).
 - **Cross-workflow orchestration — two shapes, chosen by whether the parent's OUTCOME depends on
   the child.** A FAN-OUT (one run per item, each answering to its own id and failure, the /bulk
@@ -3026,7 +3125,10 @@ nothing, edit them never (GitHub rejects the push anyway — read-only).
   `POST .../allocate-pflex-segment` (`{"csi_path", "branch"}`, both required, nothing else) is
   ASYNC: the path is parsed at the edge into the run's typed parts (a UPI path, any other path,
   a branch that is no plain branch name: 422), the id is `allocate-pflex-segment-<cluster without
-  ocp4->`, and a second request while that cluster's run is going is a 409 WHATEVER its branch.
+  ocp4->`, and a second request while that cluster's run is going is a 409 WHATEVER its branch;
+  while the cluster's release-pflex-segment runs, a 423. `POST .../release-pflex-segment` takes the
+  same body (`branch` = the block branch that deleted the csi folder), id
+  `release-pflex-segment-<cluster>`: 409 while it runs, 423 while the cluster's allocation runs.
   Block's tenant CI (`deploy/block-sig-ci/`, §4) starts it per csi.yaml a merge request ADDS, polls the runs
   and reads their results, with its own deadline, since an outage is out-waited.
   `POST /workflows/cluster-lifecycle/provision-cluster?cluster=<name>&mce=<folder>` is ASYNC and its

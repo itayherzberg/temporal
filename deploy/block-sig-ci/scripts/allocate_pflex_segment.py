@@ -16,7 +16,8 @@ merge request's target branch:
      A run already going for that cluster (409) is adopted: its id is deterministic.
   3. POLL every run at once (GET /workflows/runs/{id}) until each closes or the deadline.
 
-The job FAILS when any run fails, is refused (422), or is still running at the deadline —
+The job FAILS when any run fails, is refused (422; 423 while the cluster's
+release-pflex-segment runs), or is still running at the deadline —
 after every run's outcome is printed. A UPI cluster's csi.yaml is logged and ignored
 (allocate-pflex-segment serves hosted clusters and MCEs only).
 

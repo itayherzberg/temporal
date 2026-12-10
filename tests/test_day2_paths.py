@@ -160,3 +160,26 @@ class TestPaths:
         assert (day2_paths.BLOCK_SIG, day2_paths.REDBULL_SIG) == ("block", "redbull")
         assert (day2_paths.CSI_OPERATOR, day2_paths.NNCP_PF_OPERATOR) == ("csi", "nncp-pf")
         assert day2_paths.POWERFLEX_VENDOR == "PowerFlex"
+
+
+class TestReleasePaths:
+    """release-pflex-segment: the csi folder that must be gone, and the redbull folders it deletes."""
+
+    def test_the_csi_folder_is_csi_yaml_s_parent(self):
+        assert day2_paths.csi_folder_path(**HOSTED_PARTS) + "/csi.yaml" == day2_paths.csi_file_path(**HOSTED_PARTS)
+        assert day2_paths.csi_folder_path(**MCE_PARTS) == "sites/site1/prod/mces/ocp4-prod-mce-site1-a/in-cluster/csi"
+
+    def test_a_hosted_cluster_loses_nncp_pf_then_nmstate(self):
+        folder = "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1"
+        assert day2_paths.release_folder_paths(**HOSTED_PARTS) == [f"{folder}/nncp-pf", f"{folder}/nmstate"]
+
+    def test_an_mce_loses_nncp_pf_only(self):
+        """Its nmstate is the redbull sig's defaults/mces/, never the run's to delete."""
+        assert day2_paths.release_folder_paths(**MCE_PARTS) == [
+            "sites/site1/prod/mces/ocp4-prod-mce-site1-a/in-cluster/nncp-pf",
+        ]
+
+    def test_the_values_files_sit_in_the_folders_deleted(self):
+        nncp, nmstate = day2_paths.release_folder_paths(**HOSTED_PARTS)
+        assert day2_paths.nncp_values_path(**HOSTED_PARTS) == f"{nncp}/values.yaml"
+        assert day2_paths.nmstate_values_path(**HOSTED_PARTS) == f"{nmstate}/values.yaml"

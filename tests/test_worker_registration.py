@@ -50,6 +50,7 @@ _WORKFLOW_MODULES = [
     "workflow_domains/vm_lifecycle/delete_vm.py",
     "workflow_domains/cluster_lifecycle/provision_cluster.py",
     "workflow_domains/segment_lifecycle/allocate_pflex_segment.py",
+    "workflow_domains/segment_lifecycle/release_pflex_segment.py",
 ]
 
 

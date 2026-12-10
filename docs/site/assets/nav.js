@@ -57,6 +57,12 @@
           name: "allocate-pflex-segment",
           href: "/segment-lifecycle/allocate-pflex-segment.html",
           blurb: "a cluster's PowerFlex storage networks, from block's csi folder to redbull's nncp-pf"
+        },
+        {
+          // allocate-pflex-segment's undo, on the same two limbs.
+          name: "release-pflex-segment",
+          href: "/segment-lifecycle/release-pflex-segment.html",
+          blurb: "take them back: nncp-pf out of redbull, the cluster off its PowerFlex array"
         }
       ]
     },

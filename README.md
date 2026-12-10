@@ -65,13 +65,15 @@ shared/                           Contract layer (temporalio + pydantic only)
   cluster_names.py                Canonical MCE names; cluster, seed, zone and KV-cluster names
   vm_requests.py                  A VM's size as the scheduler counts it (read on both sides)
   day2_paths.py                   The day2 sig tree: a cluster's csi folder parsed, its
-                                    nncp-pf path built (allocate-pflex-segment)
+                                    nncp-pf and nmstate paths built (allocate- and
+                                    release-pflex-segment)
   settings/<limb>.py              One settings module per worker (+ temporal.py); never re-exported
   exceptions.py / consts.py / workflow_ids.py / logging_config.py
 workflow_domains/                 The brain — one folder per domain, plus main_worker_init.py + api.py
   segment_lifecycle/              initialize_segment.py, allocate_segment.py,
-                                    release_segment.py, allocate_pflex_segment.py and
-                                    layer2_values.py (its pure rules), router.py
+                                    release_segment.py, allocate_pflex_segment.py,
+                                    release_pflex_segment.py and layer2_values.py
+                                    (allocate's pure rules), router.py
   server_lifecycle/               add_server_to_mce.py (the SHAPE of the run),
                                     bond_selection.py (the pure rule it applies),
                                     router.py
@@ -159,10 +161,11 @@ Worker-file naming convention: the workflow (brain) worker is
 
 ## The workflows
 
-Each has its own workflow queue and its own deterministic id. The four
+Each has its own workflow queue and its own deterministic id. The five
 segment-lifecycle workflows share the one `segment-lifecycle-activity` queue and
-therefore the one limb deployment — `allocate-pflex-segment` also asks its three
-git steps of `cluster-lifecycle-activity`, where the day2 token is;
+therefore the one limb deployment — `allocate-pflex-segment` and
+`release-pflex-segment` also ask their git steps of `cluster-lifecycle-activity`,
+where the day2 token is;
 `add-server-to-mce` runs on
 `server-lifecycle-activity` and reaches back to the segment-lifecycle queue for
 one activity (below); `provision-cluster` runs on `cluster-lifecycle-activity`
@@ -1167,6 +1170,38 @@ pipeline it does the following:
 
 Its variables and rules are in `deploy/block-sig-ci/scripts/README.md`.
 
+### `release-pflex-segment` — take a cluster's PowerFlex storage networks back
+
+allocate-pflex-segment's undo, with the same request. Block deletes the
+cluster's WHOLE `csi` folder on a feature branch; the request names the folder
+and that branch:
+
+```json
+{"csi_path": "sites/site1/prod/mces/ocp4-prod-mce-site1-a/ocp4-prod-herzi-site1/csi/csi.yaml",
+ "branch": "remove-csi-prod-herzi-site1"}
+```
+
+The run:
+
+1. checks NOTHING of the csi folder is left on that branch (csi.yaml deleted
+   alone is refused), and reads csi.yaml on the `block` sig's default branch —
+   where it stays until the merge — for the array allocate used;
+2. reads which PowerFlex array the Segments Manager has `ocp4-<cluster>` on: the
+   only thing released, and it must be the array csi.yaml names (else the run
+   fails, nothing changed). On no array: nothing to release;
+3. deletes `<cluster folder>/nncp-pf/` and, for a hosted cluster, `nmstate/`
+   WHOLE, whatever they hold, on the `redbull` sig's default branch, in one
+   commit (an MCE's nmstate is the sig's `defaults/mces/`, never touched);
+4. releases the cluster from its array (`POST /api/layer2-segments/release`);
+5. reads back: the cluster is on no PowerFlex array.
+
+Git goes before the pool, so the network config leaves git before the /24s can
+go to another cluster. Every step is idempotent: a run with nothing left to do
+completes (`released: false`, `changed: false`). While the cluster's
+allocate-pflex-segment runs, the route answers **423** (and allocate's answers
+423 while a release runs). Block's pipeline does not start it yet. See the
+[docs page](docs/site/segment-lifecycle/release-pflex-segment.html).
+
 ## API
 
 The trigger is async throughout: POST returns **202 + workflow id** immediately;
@@ -1179,7 +1214,8 @@ result.
 | `POST /workflows/segment-lifecycle/initialize-segment/bulk` | one workflow PER segment |
 | `POST /workflows/segment-lifecycle/allocate-segment` | one allocation (manual; provision-cluster starts it as a child) |
 | `POST /workflows/segment-lifecycle/release-segment` | one release (after the cluster's Application is gone) |
-| `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` (plus, for a hosted cluster, an empty `nmstate/values.yaml`) in the `redbull` sig |
+| `POST /workflows/segment-lifecycle/allocate-pflex-segment` | one cluster's PowerFlex storage networks: `csi_path` (the csi folder the `block` sig added) and `branch`; allocated in the Segments Manager, written to `nncp-pf/values.yaml` (plus, for a hosted cluster, an empty `nmstate/values.yaml`) in the `redbull` sig; 423 while the cluster's release runs |
+| `POST /workflows/segment-lifecycle/release-pflex-segment` | their undo, with the same body (`branch` = the `block` branch that deleted the csi folder): `nncp-pf/` (and a hosted cluster's `nmstate/`) deleted in the `redbull` sig, the cluster released from its array; 423 while the cluster's allocation runs |
 | `POST /workflows/server-lifecycle/add-server-to-mce` | one workflow PER server into an InfraEnv: one from its pool, `count` from its pool in parallel, or the machines in `server_names`; `max_health` (default `HEALTHY`) the worst server-scan tier accepted, best first |
 | `POST /workflows/server-lifecycle/remove-server-from-mce` | one workflow PER server in `server_names` (one name, or a list of 1–20): out of an MCE's inventory — a VM's host with its VM (delete-vm as a child, once metal3 let the host go) |
 | `POST /workflows/server-lifecycle/uninstall-server-from-hc` | one workflow PER server in `server_names`: out of its hosted cluster (if a node), ending once its Agent is free — it stays in the MCE (remove-server-from-mce takes it out) |
@@ -1243,7 +1279,7 @@ would hide which segments actually got a workflow.
   (giving its lock back) rather than "succeed" over another install's host.
   Workflow ids are deterministic (`initialize-segment-<network>`,
   `allocate-segment-<TYPE>-<cluster>`, `release-segment-<TYPE>-<cluster>`,
-  `allocate-pflex-segment-<cluster>`, `add-server-to-mce-<mce>_<server>`, `remove-server-from-mce-<server>`,
+  `allocate-pflex-segment-<cluster>`, `release-pflex-segment-<cluster>`, `add-server-to-mce-<mce>_<server>`, `remove-server-from-mce-<server>`,
   `uninstall-server-from-hc-<server>`, `update-nodepool-<cluster>`), so a duplicate trigger while running gets
   HTTP 409. add-server-to-mce's pool draws are the exception on purpose: each takes
   a free slot (`add-server-to-mce-<mce>_<infraEnv>_<slot>`), and the install lock keeps
@@ -1260,7 +1296,7 @@ would hide which segments actually got a workflow.
 | `DHCP_API_TOKEN` | Secret `dhcp-api-token` | the scope DELETE; a copy of the DHCP API's own token — rotate together |
 | `DAY1_REPO_URL` | `cluster-lifecycle-config` | provision-cluster's day1 repo: read at `main`, pushed on `provision-cluster/<cluster>` (the same repo the upgrade-gitops chart names); create-vm's list of a zone's KV clusters is read from it too. GitLab: the merge request is opened through the API on this URL's host, the project being the URL's path (subgroups included) |
 | `DHCP_EXCLUSION_OCTET_RANGES` | `cluster-lifecycle-config` | the DHCP policy written into every cluster file (was segment-lifecycle's until 2026-11-11) |
-| `DAY2_SIG_REPO_URL_TEMPLATE` | `cluster-lifecycle-config` | the day2 sig repos: the URL with `{sig}`, one GitLab project per sig, the tree at its root. allocate-pflex-segment reads the `block` sig and pushes the `redbull` sig through it, so the day2 token must reach both |
+| `DAY2_SIG_REPO_URL_TEMPLATE` | `cluster-lifecycle-config` | the day2 sig repos: the URL with `{sig}`, one GitLab project per sig, the tree at its root. allocate- and release-pflex-segment read the `block` sig and push the `redbull` sig through it, so the day2 token must reach both |
 | `REDBULL_GIT_TOKEN` | Secret `redbull-git-token`, key `REDBULL_GIT_TOKEN`, under its own name | push rights AND GitLab's API (`api` + `write_repository`), with a role that may push each sig project's protected default branch (Maintainer); `DAY1_GIT_TOKEN` is accepted too (a cluster with only `day1-git-token`), `REDBULL_GIT_TOKEN` wins; scrubbed from every error |
 | `DAY2_GIT_TOKEN` | not rendered by the chart | the sig repos' push token; empty = `REDBULL_GIT_TOKEN`. The chart sets none: `redbull-git-token` is the group token and pushes day1 and every sig repo |
 | `SHORTCUTS_API_URL` | `cluster-lifecycle-config` | the shortcuts service (go-links): `GET <url>/check/<name>`, `POST <url>/create` — provision-cluster's last step |

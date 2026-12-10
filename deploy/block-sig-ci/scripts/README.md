@@ -47,7 +47,8 @@ give the job the same rule.
    `{"csi_path", "branch": "<the merge request's source branch>"}` for each file, all at
    once. The workflow reads csi.yaml on that branch, so a merge request from a fork is
    refused: push the branch to this repo. If a run is already going for the cluster (a 409),
-   the job waits for that run instead.
+   the job waits for that run instead. A 423 — the cluster's release-pflex-segment is running —
+   is a refused start: the job fails, and a push after that run ended starts it again.
 4. It **waits** for every run, at most `PFLEX_TIMEOUT_SECONDS`, then prints each outcome:
    the array, the four /24s, and the commit in the `redbull` sig. The job fails if any run
    failed, was refused, or is still running at the deadline. A run still running carries on

@@ -254,7 +254,7 @@ segments:
         <div class="endpoint-head">
           <span class="method">POST</span>
           <span class="path">/workflows/segment-lifecycle/allocate-pflex-segment</span>
-          <span class="ret">202 · 409 if already running · 422</span>
+          <span class="ret">202 · 409 if already running · 423 while a release runs · 422</span>
         </div>
         <div class="endpoint-body">
           <p>Two fields, both required, and nothing else: which sig is read, which is written, the operator folders
@@ -282,7 +282,8 @@ segments:
           path, an env that is not <code>prod</code>, <code>prep</code>, <code>test</code> or <code>dev</code>, a branch that is not a
           plain git branch name, a missing or an unknown field. A <b>409</b>: a run for that cluster is going,
           whatever its branch — the id carries the cluster only, since a cluster is attached to one PowerFlex
-          array.</p>
+          array. A <b>423</b>: the cluster's <code>release-pflex-segment-&lt;cluster&gt;</code> is running (a 423, not
+          a 409, so block's pipeline does not adopt it as its own run).</p>
         </div>
       </div>
 
@@ -349,7 +350,7 @@ segments:
         <h3>At the allocation and after</h3>
         <ul>
           <li><code>Layer2ArrayFullError</code> — the array has no free cluster slot</li>
-          <li><code>Layer2ClusterOnAnotherArrayError</code> — the cluster is attached to another PowerFlex array; it is moved only after a release there, by hand</li>
+          <li><code>Layer2ClusterOnAnotherArrayError</code> — the cluster is attached to another PowerFlex array; it is moved only after a release there (<a href="/segment-lifecycle/release-pflex-segment.html">release-pflex-segment</a>)</li>
           <li><code>Layer2AllocationRejectedError</code> — the Segments Manager refused the request (a name it does not accept, an array of another site or vendor)</li>
           <li><code>SegmentsManagerAuthError</code> — the worker's token</li>
           <li><code>AllocationNotConfirmed</code> — the read-back did not match; nothing written to git</li>
@@ -369,8 +370,9 @@ segments:
       <div class="panel">
         <h3>Nothing to clean up</h3>
         <p style="font-size:var(--fs-14);color:var(--ink-2)">Nothing is undone on failure or cancel: the allocation
-        is kept and a re-run gets it again. There is no release workflow yet, so a merge request that is dropped
-        leaves the cluster attached and its values.yaml in place.</p>
+        is kept and a re-run gets it again. A merge request that is dropped leaves the cluster attached and its
+        values.yaml in place: <a href="/segment-lifecycle/release-pflex-segment.html">release-pflex-segment</a>
+        takes them away once block's branch deletes the csi folder.</p>
       </div>
     </div>
   </section>
@@ -453,7 +455,7 @@ segments:
       <div class="panel warn">
         <h3>What a re-run will not do</h3>
         <p>Move a cluster to another array (the Segments Manager refuses until it is released from the first, by
-        hand), or overwrite a values.yaml that records other values. Both fail the run and name what they found.</p>
+        release-pflex-segment), or overwrite a values.yaml that records other values. Both fail the run and name what they found.</p>
       </div>
     </div>
   </section>

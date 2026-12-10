@@ -544,3 +544,131 @@ class AllocatePflexSegmentResult(BaseModel):
     commit_sha: str | None = None
     warnings: list[str] = Field(default_factory=list)
     nmstate_path: str | None = None
+
+
+# --- release-pflex-segment --------------------------------------------------
+# The domain's fifth workflow, allocate-pflex-segment's undo: once the `block`
+# sig's branch has deleted the cluster's whole `csi/` folder, it deletes the
+# cluster's `nncp-pf/` folder (and a hosted cluster's `nmstate/`) in the
+# `redbull` sig and releases the cluster from its PowerFlex array. Takes the
+# same request as allocate, parsed into the same parts.
+
+
+class ReleasePflexSegmentInput(Day2ClusterLocation):
+    """Input to ReleasePflexSegmentWorkflow: the csi folder the branch removed, already parsed.
+
+    The same parts as AllocatePflexSegmentInput: `cluster` is the day2 folder
+    name without `ocp4-` (the hosted cluster's, or the MCE's for `kind` mce);
+    `branch` is the block sig branch that deleted the csi folder.
+    """
+
+    cluster: str = Field(min_length=1)
+    branch: str = Field(min_length=1)
+
+
+class ReleasePflexSegmentRunArgs(BaseModel):
+    """The workflow's single argument (same single-model rule as
+    InitializeSegmentRunArgs)."""
+
+    input: ReleasePflexSegmentInput
+
+
+class ReleasePflexSegmentProgress(BaseModel):
+    """Returned by the workflow's `progress` query. `storage_name` is set once
+    the Segments Manager has said which array the cluster is on."""
+
+    phase: str
+    cluster: str | None = None
+    storage_name: str | None = None
+
+
+class CsiRemovalRequest(Day2ClusterLocation):
+    """Input to inspect_csi_removal: which cluster's csi folder must be gone,
+    on which branch of the block sig."""
+
+    branch: str = Field(min_length=1)
+
+
+class CsiRemoval(BaseModel):
+    """The block sig as release-pflex-segment needs it: the csi folder is gone
+    from `branch` (at `revision`), and what csi.yaml on the sig's DEFAULT
+    branch (at `default_revision`) still says. `storage_name` is the array that
+    file names, None when the default branch has no csi.yaml for the cluster
+    (the merge already happened, or it was never there)."""
+
+    path: str
+    branch: str
+    revision: str
+    default_branch: str
+    default_revision: str
+    csi_file: str
+    extra_values_file: str | None = None
+    storage_name: str | None = None
+
+
+class NncpRemovalRequest(Day2ClusterLocation):
+    """Input to remove_nncp_folders. `cluster` and `storage_name` are for the
+    commit message only (`storage_name` None: the cluster is on no array)."""
+
+    cluster: str = Field(min_length=1)
+    storage_name: str | None = None
+
+
+class NncpRemoval(BaseModel):
+    """The redbull sig's default branch after the removal.
+
+    `folders` are the ones this run deletes for the cluster, whether or not
+    they were there; `removed` every FILE the push deleted (empty when nothing
+    was there: `changed=False`, `commit_sha` None). `cluster_folder_emptied`:
+    the folder that registers the cluster (a hosted cluster's own, an MCE's
+    MCE folder) holds nothing more once they are gone, so git drops it — the
+    cluster is then no longer registered in the sig."""
+
+    branch: str
+    folders: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    changed: bool
+    commit_sha: str | None = None
+    cluster_folder_emptied: bool = False
+
+
+class Layer2ReleaseRequest(BaseModel):
+    """Input to release_layer2_segments: detach `cluster` (its Segments
+    Manager name, with `ocp4-`) from the array."""
+
+    cluster: str = Field(min_length=1)
+    storage_name: str = Field(min_length=1)
+
+
+class ReleasePflexSegmentResult(BaseModel):
+    """What the run did, for the pipeline that started it.
+
+    `released=True`: the cluster WAS on `storage_name` and is on no PowerFlex
+    array any more; `segments` are the /24s that were freed (each VLAN and
+    subnet). `released=False`: the Segments Manager listed the cluster on no
+    array (`storage_name` None) — already released, or never attached.
+    `changed`: this run pushed the removal of `removed_paths` to the redbull
+    sig's `values_branch` (`commit_sha`); False when nothing was there.
+    `csi_storage_name` is the array csi.yaml on the block sig's default branch
+    names (None: no csi.yaml there). `warnings` are things a person should look
+    at that do not make the run wrong.
+    """
+
+    cluster: str
+    kind: str
+    site: str
+    env: str
+    mce: str
+    vendor: str
+    released: bool
+    storage_name: str | None = None
+    segments: list[Layer2Segment] = Field(default_factory=list)
+    csi_path: str
+    csi_branch: str
+    csi_revision: str
+    csi_storage_name: str | None = None
+    values_branch: str
+    changed: bool
+    commit_sha: str | None = None
+    removed_paths: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
