@@ -106,6 +106,11 @@ class CreateVmRequest(BaseModel):
                 f"InfraEnv {value!r} is bare metal (`-mtl-`): it takes servers from server-scan "
                 "through add-server-to-mce, not VMs"
             )
+        if parsed.zone is None:
+            raise ValueError(
+                f"InfraEnv {value!r} has no zone: a VM is made on one of its zone's KV clusters, so a "
+                "KubeVirt InfraEnv must be `<flavor>-kv<cpu>-<zone>` (`c200-kv32-az1`)"
+            )
         return value
 
     @model_validator(mode="after")
@@ -123,6 +128,7 @@ class CreateVmRequest(BaseModel):
         size (the InfraEnv's), the site and lifecycle (the MCE's)."""
         parsed, mce = parse_infraenv(self.infra_env), parse_mce_cluster(self.mce_cluster)
         assert parsed.cpu is not None and parsed.memory_gib is not None  # validated above
+        assert parsed.zone is not None  # validated above: an unzoned KubeVirt InfraEnv is a 422
         return CreateVmInput(
             mce_cluster=self.mce_cluster, infra_env=self.infra_env, namespace=self.namespace,
             flavor=parsed.flavor, site=mce.site, zone=parsed.zone,

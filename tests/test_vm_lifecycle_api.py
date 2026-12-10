@@ -99,6 +99,8 @@ def test_the_mce_is_canonical(client, fake, typed):
     ("body", "words"),
     [
         ({**BODY, "infra_env": "c200-mtl-az1"}, "bare metal"),
+        ({**BODY, "infra_env": "c300-mtl"}, "bare metal"),                     # unzoned bare metal is still bare metal
+        ({**BODY, "infra_env": "c300-kv32"}, "has no zone"),                   # a VM is placed on its zone's KV clusters
         ({**BODY, "infra_env": "c200-kv8-bat-yam-az1"}, "no site"),           # the draft's, with the site (before 2026-11-22)
         ({**BODY, "infra_env": "x201-zone-a-8"}, "convention"),               # the convention before 2026-11-20
         ({**BODY, "infra_env": "cisco-m6-bat-yam-64c-512gb"}, "convention"),  # and the one before that

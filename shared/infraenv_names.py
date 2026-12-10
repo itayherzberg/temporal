@@ -16,6 +16,14 @@ in it are, how big, and in which zone:
     create-vm on one of the zone's KV clusters. `<cpu>` is EVEN, so the memory
     is a whole number of GiB.
 
+The zone may be absent: `<flavor>-<size>` (`c300-mtl`) is an UNZONED InfraEnv,
+for servers that can't be zoned (a current kind of server, not a legacy one;
+the platform's infraenv chart renders it from a fleet entry with
+`zoned: false`). Its `zone` is None, and its Agents carry no
+`topology.kubernetes.io/zone` label. Nothing a bare-metal server needs comes
+from the zone; a VM does need one (create-vm places it on a ZONE's KV
+clusters), so create-vm refuses an unzoned KubeVirt InfraEnv at its edge.
+
 The SITE is not in the name: an InfraEnv belongs to one MCE, and so to that
 MCE's site (`shared/cluster_names.site_of_mce_cluster`).
 
@@ -67,7 +75,7 @@ MAX_CPU = 256
 _MIN_NAMED_CPU = 1
 
 _SITE = r"[a-z0-9]+(?:-[a-z0-9]+)*"
-_INFRAENV = re.compile(r"^(?P<flavor>[a-z][0-9a-z]*)-(?P<size>mtl|kv[1-9][0-9]*)-(?P<zone>az[1-9][0-9]*)$")
+_INFRAENV = re.compile(r"^(?P<flavor>[a-z][0-9a-z]*)-(?P<size>mtl|kv[1-9][0-9]*)(?:-(?P<zone>az[1-9][0-9]*))?$")
 _FLAVOR = re.compile(r"^[a-z][0-9a-z]*$")
 _KUBEVIRT_SIZE = re.compile(r"^kv(?P<cpu>[1-9][0-9]*)$")
 _ZONE = re.compile(r"^az[1-9][0-9]*$")
@@ -110,23 +118,24 @@ class InfraEnvKind(str, Enum):
 @dataclass(frozen=True)
 class ParsedInfraEnv:
     """What an InfraEnv name says — never the site, which is its MCE's. `cpu`/`memory_gib`
-    are None for bare metal."""
+    are None for bare metal; `zone` is None for an unzoned InfraEnv (`c300-mtl`)."""
 
     name: str
     kind: InfraEnvKind
     flavor: str
-    zone: str
+    zone: str | None
     cpu: int | None
     memory_gib: int | None
 
 
 def parse_infraenv(name: str) -> ParsedInfraEnv:
-    """`c200n-kv32-az2` -> flavor c200n, 32 vCPUs / 240 GiB, zone az2."""
+    """`c200n-kv32-az2` -> flavor c200n, 32 vCPUs / 240 GiB, zone az2; `c300-mtl` -> flavor c300, no zone."""
     match = _INFRAENV.fullmatch(name)
     if match is None:
         raise InfraEnvNameError(
             f"InfraEnv {name!r} is not named by the convention `<flavor>-kv<cpu>-<zone>` "
-            "(`c200-kv32-az1`) or `<flavor>-mtl-<zone>`, the zone being `az<N>` (no site: it is the MCE's)"
+            "(`c200-kv32-az1`) or `<flavor>-mtl-<zone>`, the zone being `az<N>` and left out for "
+            "servers that can't be zoned (`c300-mtl`) (no site: it is the MCE's)"
         )
     flavor, size, zone = match.group("flavor"), match.group("size"), match.group("zone")
     if size == BARE_METAL_SIZE:
